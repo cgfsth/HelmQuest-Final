@@ -192,7 +192,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { API_BASE_URL } from '../../api/firebaseApi.js';
+import { API_BASE_URL, sessionHeaders } from '../../api/firebaseApi.js';
 
 const props = defineProps({
   adminId: { type: String, default: 'admin-root' }
@@ -231,7 +231,7 @@ const filteredInstructors = computed(() => {
 function adminHeaders(json = false) {
   return {
     ...(json ? { 'Content-Type': 'application/json' } : {}),
-    'x-user-id': props.adminId || 'admin-root'
+    ...sessionHeaders()
   };
 }
 

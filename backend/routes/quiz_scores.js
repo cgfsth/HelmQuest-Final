@@ -3,11 +3,12 @@ import express from 'express';
 import { db } from '../config/firebase-admin.js';
 import { saveQuizResult } from '../services/scorePersistence.js';
 import { uniqueTrainingRecords } from '../../shared/trainingRecords.js';
+import { requireMissionUser } from '../middleware/missionAccess.js';
 
 const router = express.Router();
 
 // POST /api/v1/quiz-scores - Save a quiz score
-router.post('/', async (req, res) => {
+router.post('/', requireMissionUser, async (req, res) => {
   try {
     console.log('📝 [QUIZ SCORE] Received request body:', JSON.stringify(req.body, null, 2));
     
@@ -79,7 +80,11 @@ router.post('/', async (req, res) => {
       completedAt: completedAt || new Date()
     };
     
-    const result = await saveQuizResult(quizScoreData);
+    if (req.missionUser.role !== 'student' || req.missionUser.id !== studentId) {
+      return res.status(403).json({ message: 'Use your own student account to submit a score.' });
+    }
+    const result = await saveQuizResult(quizScoreData, { actor: req.missionUser });
+    req.activityRecorded = true;
     res.status(result.isUpdate || result.skipped ? 200 : 201).json({
       message: result.skipped ? 'Saved quiz result preserved' : 'Quiz score saved',
       ...result

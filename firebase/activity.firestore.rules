@@ -1,0 +1,8 @@
+// Merge into the existing /databases/{database}/documents block.
+// Broader allow rules must exclude these two collections and their descendants.
+match /activityLogs/{document=**} {
+  allow read, write: if false;
+}
+match /notificationInboxes/{document=**} {
+  allow read, write: if false;
+}

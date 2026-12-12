@@ -43,6 +43,51 @@ export async function loginDemo(email, password, options = {}) {
   return loginWithSession('/auth/demo-login', email, password, options);
 }
 
+export function loginAdmin(email, password) {
+  return loginWithSession('/auth/admin-login', email, password);
+}
+
+export function sessionHeaders() {
+  return sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {};
+}
+
+export function recordLogout() {
+  if (sessionToken) void apiFetch('/activity/session-ended', { method: 'POST', keepalive: true }).catch(() => {});
+}
+
+export function getActivityLogs(filters, signal) {
+  return apiFetch(`/activity/activity-logs?${new URLSearchParams(filters)}`, { signal, timeoutMs: 20_000 });
+}
+
+export function setNotificationRead(id, read) {
+  return apiFetch(`/activity/notifications/${encodeURIComponent(id)}`, {
+    method: 'PATCH', body: JSON.stringify({ read }), timeoutMs: 15_000
+  });
+}
+
+export async function streamNotifications(signal, onUpdate) {
+  const response = await fetch(`${API_BASE_URL}/activity/notifications/stream`, {
+    headers: sessionHeaders(), signal, cache: 'no-store'
+  });
+  if (response.status === 401 || response.status === 403) return false;
+  if (!response.ok || !response.body) throw new Error('The notification feed is unavailable.');
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return true;
+      pending += value;
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) if (line) onUpdate(JSON.parse(line));
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export function changePassword(currentPassword, newPassword, options = {}) {
   return apiFetch('/auth/change-password', {
     method: 'POST', body: JSON.stringify({ currentPassword, newPassword }), timeoutMs: 20000, ...options,
@@ -173,7 +218,7 @@ async function apiFetch(endpoint, options = {}) {
       ...requestOptions,
       headers: {
         'Content-Type': 'application/json',
-        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        ...sessionHeaders(),
         ...requestOptions.headers,
       },
       signal: timeoutController?.signal ?? externalSignal,

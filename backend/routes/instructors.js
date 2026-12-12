@@ -6,6 +6,7 @@ import { loadInstructorStudentManagement, loadStudentTrainingRecord } from '../s
 import { requireMissionUser, requireOwnClass } from '../middleware/missionAccess.js';
 
 const router = express.Router();
+const publicProfile = ({ password, ...profile }) => profile;
 
 router.get('/:id/student-management', requireMissionUser, requireOwnClass, async (req, res) => {
   try {
@@ -37,7 +38,7 @@ router.get('/:id/overview', requireMissionUser, requireOwnClass, async (req, res
 router.get('/', async (req, res) => {
   try {
     const snapshot = await db.collection('instructor').get();
-    const instructors = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    const instructors = snapshot.docs.map(doc => publicProfile({ id: doc.id, ...doc.data() }));
     res.json({ instructors, count: instructors.length });
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });
@@ -49,7 +50,7 @@ router.get('/:id', async (req, res) => {
   try {
     const doc = await db.collection('instructor').doc(req.params.id).get();
     if (!doc.exists) return res.status(404).json({ error: 'Not Found', message: 'Instructor not found' });
-    res.json({ instructor: { id: doc.id, ...doc.data() } });
+    res.json({ instructor: publicProfile({ id: doc.id, ...doc.data() }) });
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });
   }
@@ -59,7 +60,7 @@ router.get('/:id', async (req, res) => {
 router.get('/:id/students', async (req, res) => {
   try {
     const snapshot = await db.collection('students').where('instructorid', '==', req.params.id).get();
-    const students = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    const students = snapshot.docs.map(doc => publicProfile({ id: doc.id, ...doc.data() }));
     res.json({ students, count: students.length });
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });

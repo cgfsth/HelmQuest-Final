@@ -426,7 +426,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
     const saved = await saveQuizResult({ studentId: user.id, studentName: user.name || '', instructorId: user.instructorid || user.instructorId || '', moduleId: data.moduleId,
       syllabusId: data.syllabusId, lessonId: data.moduleId, activityId: id,
       quizId: quiz.id, quizTitle: quiz.title || data.title, answers, validation, score, 'Quiz-score-percentage': score, 'raw-score': correct,
-      correctAnswers: correct, totalQuestions: questions.length, passed: score >= threshold, status: 'graded', completedAt: new Date() });
+      correctAnswers: correct, totalQuestions: questions.length, passed: score >= threshold, status: 'graded', completedAt: new Date() }, { actor: user });
     if (!saved.data) fail(409, 'This quiz could not be saved. Refresh the course and check its completion status.');
     return { ...saved, quiz };
   }
@@ -490,7 +490,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
     catch (error) { if (error instanceof MaterialsError) throw error; fail(400, error.message); }
     if (!saveMissionResult) fail(503, 'Mission saving is not configured.');
     return saveMissionResult({ studentId: user.id, missionId: item.data.targetId, missionTitle: item.mission.data().mission_title || item.mission.data().title || item.data.title,
-      ...performance, encounter, completion: { ...body.completion, verified: true }, lessonId: item.data.moduleId, syllabusId: item.data.syllabusId, activityId: id, completedAt: new Date() });
+      ...performance, encounter, completion: { ...body.completion, verified: true }, lessonId: item.data.moduleId, syllabusId: item.data.syllabusId, activityId: id, completedAt: new Date() }, { actor: user });
   }
   async function practicalQuiz(user, id, { includeAnswers = false } = {}) {
     const item = await practical(user, id);
@@ -529,7 +529,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
     return saveQuizResult({ studentId: user.id, studentName: user.name || '', instructorId: item.syllabus.instructorId,
       syllabusId: item.data.syllabusId, lessonId: item.data.moduleId, activityId: id,
       missionId: item.data.targetId, moduleId: item.data.targetId, quizId: current.quiz.id, quizTitle: current.quiz.title || 'Quiz',
-      ...grade, status: 'graded', completedAt: new Date() }, { allowAfterSimulation: true });
+      ...grade, status: 'graded', completedAt: new Date() }, { allowAfterSimulation: true, actor: user });
   }
   return { course, catalog, saveModuleMission, save, remove, reorder, pdf, record, launch, submitQuiz, submitLessonTask, completeSimulation, practicalQuiz, submitPracticalQuiz };
 }

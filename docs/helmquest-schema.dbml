@@ -65,6 +65,28 @@ Table instructor_feedback {
   created_at datetime
 }
 
+Table activityLogs {
+  id varchar [pk]
+  userId varchar
+  userName varchar
+  role varchar
+  action varchar
+  module varchar
+  description text
+  targetId varchar
+  status varchar
+  timestamp datetime
+}
+
+Table notificationInboxItems {
+  owner varchar [pk, note: 'Firestore path notificationInboxes/{role}:{userId}/items/{id}']
+  id varchar [pk, ref: > activityLogs.id]
+  title varchar
+  message text
+  read boolean
+  timestamp datetime
+}
+
 // Relationship notes (shown on dbdiagram.io)
 // user has student (1:1 for student role)
 // student submits mission_attempt

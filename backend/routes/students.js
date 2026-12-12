@@ -8,12 +8,17 @@ import { loadStudentTrainingRecord } from '../services/studentTrainingRecords.js
 import { issueSession } from '../services/authSession.js';
 import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
 
+import { logActivity, writeActivity } from '../services/activity.js';
+
 const router = express.Router();
+const publicStudent = ({ password, ...student }) => student;
+const enrollmentActor = (id, name) => ({ id, name, role: 'student' });
 
 // POST /api/v1/students/signup - Student signup with pending status
 router.post('/signup', async (req, res) => {
   try {
-    const { studentId, name, email, password, instructorId } = req.body;
+    const { studentId, name, password, instructorId } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
 
     // Validate required fields
     if (!studentId || !name || !email || !password || !instructorId) {
@@ -43,6 +48,12 @@ router.post('/signup', async (req, res) => {
       });
     }
 
+    const assigned = typeof instructorId === 'string' && !instructorId.includes('/') &&
+      await db.collection('instructor').doc(instructorId).get();
+    if (!assigned?.exists || assigned.data().status !== 'active') {
+      return res.status(400).json({ message: 'Choose an active instructor.' });
+    }
+
     // Hash password with bcrypt (10 salt rounds)
     const hashedPassword = await bcrypt.hash(password, 10);
 
@@ -66,7 +77,16 @@ router.post('/signup', async (req, res) => {
     };
 
     Object.assign(studentData, studentProgressionFields(studentData, await loadRankSettings()));
-    const docRef = await db.collection('students').add(studentData);
+    const docRef = db.collection('students').doc();
+    const batch = db.batch();
+    batch.set(docRef, studentData);
+    writeActivity(db, batch, {
+      actor: enrollmentActor(docRef.id, name), action: 'Register', module: 'Enrollment',
+      description: 'Requested enrollment with an instructor.', targetId: docRef.id, status: 'Pending',
+      notifications: [{ recipient: { role: 'instructor', id: instructorId },
+        title: 'New enrollment request', message: name + ' is waiting for your review in Students.' }]
+    });
+    await batch.commit();
 
     res.status(201).json({ 
       message: 'Account created! Wait for instructor approval.', 
@@ -100,74 +120,52 @@ router.get('/pending', async (req, res) => {
     
     console.log(`GET /students/pending - instructorId: ${instructorId}, count: ${students.length}`);
     
-    res.json({ students, count: students.length });
+    res.json({ students: students.filter(Boolean).map(publicStudent), count: students.filter(Boolean).length });
   } catch (error) {
     console.error('Error fetching pending students:', error);
     res.status(500).json({ error: 'Server Error', message: error.message });
   }
 });
 
-// PUT /api/v1/students/:id/approve - Approve a pending student
-router.put('/:id/approve', async (req, res) => {
-  try {
-    const { instructorId } = req.body;
-    
-    const studentRef = db.collection('students').doc(req.params.id);
-    const studentDoc = await studentRef.get();
-    
-    if (!studentDoc.exists) {
-      return res.status(404).json({ error: 'Not Found', message: 'Student not found' });
-    }
-    
-    const studentData = studentDoc.data();
-    
-    console.log(`🟢 APPROVING STUDENT:`);
-    console.log(`   Student ID: ${req.params.id}`);
-    console.log(`   Student Name: ${studentData.name}`);
-    console.log(`   Original instructorid: ${studentData.instructorid}`);
-    console.log(`   Approving Instructor ID: ${instructorId}`);
-    console.log(`   Status change: ${studentData.status} → active`);
-    
-    await studentRef.update({
-      status: 'active',
-      instructorid: instructorId || 'instructor', // Set the instructor who approved them
-      approvedBy: instructorId || 'instructor',
-      approvedAt: new Date()
-    });
-    
-    const updatedDoc = await studentRef.get();
-    
-    console.log(`✅ Student approved successfully - Status: ${updatedDoc.data().status}, InstructorID: ${updatedDoc.data().instructorid}`);
-    
-    res.json({ 
-      message: 'Student approved successfully', 
-      student: { id: updatedDoc.id, ...updatedDoc.data() }
-    });
-  } catch (error) {
-    console.error('Error approving student:', error);
-    res.status(500).json({ error: 'Server Error', message: error.message });
+async function decideEnrollment(req, res, approved) {
+  const actor = req.missionUser;
+  if (!['instructor', 'admin'].includes(actor.role)) {
+    return res.status(403).json({ message: 'Only staff can review enrollment.' });
   }
-});
+  try {
+    const ref = db.collection('students').doc(req.params.id);
+    const result = await db.runTransaction(async transaction => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) return null;
+      const student = snapshot.data();
+      const instructorId = student.instructorid || student.instructorId;
+      if (actor.role === 'instructor' && instructorId !== actor.id) return null;
+      if (student.status !== 'pending') return false;
+      const status = approved ? 'active' : 'rejected';
+      const update = approved ? { status, approvedBy: actor.id, approvedAt: new Date() } : { status };
+      transaction.update(ref, update);
+      writeActivity(db, transaction, {
+        actor, action: approved ? 'Approve enrollment' : 'Reject enrollment', module: 'Enrollment',
+        description: approved ? 'Approved a student enrollment request.' : 'Rejected a student enrollment request.',
+        targetId: ref.id, status: approved ? 'Approved' : 'Rejected',
+        notifications: [{ recipient: enrollmentActor(ref.id, student.name),
+          title: approved ? 'Enrollment approved' : 'Enrollment declined',
+          message: approved ? 'You can now access your HelmQuest training.' : 'Contact your instructor for help with your enrollment.' }]
+      });
+      return publicStudent({ ...student, ...update, id: ref.id });
+    });
+    if (result === null) return res.status(404).json({ message: 'Student not found in your class.' });
+    if (result === false) return res.status(409).json({ message: 'This enrollment has already been reviewed.' });
+    req.activityRecorded = true;
+    res.json({ message: approved ? 'Student approved successfully' : 'Student rejected successfully', student: result });
+  } catch (error) {
+    console.error('Enrollment decision failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to update enrollment. Please try again.' });
+  }
+}
 
-// PUT /api/v1/students/:id/reject - Reject a pending student
-router.put('/:id/reject', async (req, res) => {
-  try {
-    const studentRef = db.collection('students').doc(req.params.id);
-    const studentDoc = await studentRef.get();
-    
-    if (!studentDoc.exists) {
-      return res.status(404).json({ error: 'Not Found', message: 'Student not found' });
-    }
-    
-    await studentRef.update({
-      status: 'rejected'
-    });
-    
-    res.json({ message: 'Student rejected successfully' });
-  } catch (error) {
-    res.status(500).json({ error: 'Server Error', message: error.message });
-  }
-});
+router.put('/:id/approve', requireMissionUser, (req, res) => decideEnrollment(req, res, true));
+router.put('/:id/reject', requireMissionUser, (req, res) => decideEnrollment(req, res, false));
 
 // GET /api/v1/students - Get all students (with optional instructor filter)
 router.get('/', async (req, res) => {
@@ -186,7 +184,7 @@ router.get('/', async (req, res) => {
     const snapshot = await query.get();
     const students = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
     const rankSettings = await loadRankSettings();
-    const normalizedStudents = students.map(student => ({ ...student, ...studentProgressionFields(student, rankSettings) }));
+    const normalizedStudents = students.map(student => publicStudent({ ...student, ...studentProgressionFields(student, rankSettings) }));
     
     console.log(`GET /students - instructorId: ${instructorId}, count: ${students.length}`);
     
@@ -203,7 +201,7 @@ router.get('/:id', async (req, res) => {
     const settings = await loadRankSettings();
     const student = await synchronizeStudentProgression(db.collection('students').doc(req.params.id), settings);
     if (!student) return res.status(404).json({ error: 'Not Found', message: 'Student not found' });
-    res.json({ student, rankSettings: settings });
+    res.json({ student: publicStudent(student), rankSettings: settings });
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });
   }
@@ -316,7 +314,11 @@ router.post('/login', async (req, res) => {
       ...studentData, ...studentProgressionFields(studentData, settings)
     };
     
-    res.json({ 
+    if (studentData.status === 'active') {
+      await logActivity(db, { actor: enrollmentActor(studentDoc.id, studentData.name), module: 'Accounts',
+        action: 'Sign in', description: 'Signed in to HelmQuest.' });
+    }
+    res.json({
       message: 'Login successful', 
       ...(studentData.status === 'active' ? { sessionToken: issueSession(studentDoc.id, 'student') } : {}),
       student: { id: studentDoc.id, ...studentWithoutPassword },

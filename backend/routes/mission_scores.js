@@ -7,13 +7,17 @@ import { loadRankSettings, synchronizeStudentProgression } from '../services/pro
 import { simulationPerformance, validDockingCompletion, completedSimulationScores } from '../../shared/simulationPerformance.js';
 import { normalizeEncounter, normalizeEncounterAttempt } from '../../shared/vesselEncounter.js';
 import { uniqueTrainingRecords } from '../../shared/trainingRecords.js';
+import { requireMissionUser } from '../middleware/missionAccess.js';
 
 const router = express.Router();
 
 // POST /api/v1/mission-scores - Save the latest failed attempt or the first pass.
-router.post('/', async (req, res) => {
+router.post('/', requireMissionUser, async (req, res) => {
   try {
     const { studentId, missionId, score, passed, completedAt, missionTitle } = req.body;
+    if (req.missionUser.role !== 'student' || req.missionUser.id !== studentId) {
+      return res.status(403).json({ message: 'Use your own student account to submit a score.' });
+    }
     if (!studentId || !missionId || score === undefined || !Number.isFinite(Number(score))) {
       return res.status(400).json({
         error: 'Bad Request', message: 'studentId, missionId, and a valid score are required'
@@ -38,7 +42,8 @@ router.post('/', async (req, res) => {
       passed: passed !== undefined ? passed : (score >= 80),
       ...(assessment ? { ...assessment, encounter, completion: { ...req.body.completion, verified: true } } : {}),
       completedAt: completedAt || new Date()
-    });
+    }, { actor: req.missionUser });
+    req.activityRecorded = true;
     res.status(result.isUpdate || result.skipped ? 200 : 201).json({
       message: result.skipped ? 'Saved mission result preserved' : 'Mission score saved',
       ...result

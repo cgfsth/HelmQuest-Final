@@ -3160,6 +3160,12 @@
       </div>
     </transition>
 
+    <NotificationInbox
+      v-if="isAuthenticated && currentUser && !isStudentPending"
+      v-show="activeScreen === 'dashboard'"
+      :key="`${userRole}:${currentUser.id}`"
+    />
+
     <!-- Training complete notification -->
     <transition name="fade">
       <div
@@ -3471,6 +3477,7 @@ import { addBigBoatLights, disposeBigBoatLights, updateBigBoatLightPools, syncBi
 import { loadHarborDocks, disposeHarborDockGroup, resolveDockCollision, getActiveDockColliders, getActiveHarborDockBerth } from './helpers/harborDocks.js';
 import { setHarborPoleLightsVisible } from './helpers/harborPoleLights.js';
 import * as firebaseApi from './api/firebaseApi.js';
+import NotificationInbox from './components/NotificationInbox.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
 import { uniqueTrainingRecords, trainingRecordDate } from '../shared/trainingRecords.js';
 import { canViewMission, canManageMission, missionOwner } from '../shared/missionAccess.js';
@@ -5398,7 +5405,7 @@ async function saveMissionScoreToFirestore({ studentId, missionId, missionTitle,
   try {
     const response = await fetch(`${API_BASE_URL}/mission-scores`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...firebaseApi.sessionHeaders() },
       body: JSON.stringify({
         studentId,
         missionId,
@@ -9245,7 +9252,7 @@ async function submitQuizSession() {
     const response = await fetch(`${API_BASE_URL}/quiz-scores`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json', ...firebaseApi.sessionHeaders()
       },
       body: JSON.stringify(quizScoreData)
     });
@@ -10620,6 +10627,7 @@ function trainingDifficultyClass(difficulty) {
 }
 
 function signOut() {
+  firebaseApi.recordLogout();
   firebaseApi.clearSession();
   ++missionCatalogRequest;
   trainingModules.value = [];
@@ -13336,27 +13344,21 @@ async function mockAuthenticate(event) {
   authSubmitting.value = true;
 
   try {
-    const user = authenticateUser(email, password);
-    if (adminLoginMode.value && (!user || user.role !== 'admin')) {
-      authError.value = 'Invalid admin credentials. Please use admin@helmquest.local with password: password';
+    if (adminLoginMode.value) {
+      const response = await firebaseApi.loginAdmin(email, password);
+      await proceedWithAuthentication(response.user);
       return;
     }
 
-    // The built-in admin is local; other demo accounts use a server session.
-    if (user) {
-      if (user.role === 'admin') {
-        firebaseApi.clearSession();
-        await proceedWithAuthentication(user);
-      } else {
-        const response = await firebaseApi.loginDemo(email, password);
-        await proceedWithAuthentication({ ...user, ...response.user });
-      }
+    const user = authenticateUser(email, password);
+    if (user && user.role !== 'admin') {
+      const response = await firebaseApi.loginDemo(email, password);
+      await proceedWithAuthentication({ ...user, ...response.user });
       return;
     }
 
     if (!adminLoginMode.value && window.firebaseApi &&
-        (email.endsWith('@helmquest.edu.ph') ||
-         (instructorLoginMode.value && email.endsWith('@dnsc.edu.ph')))) {
+        (instructorLoginMode.value || email.endsWith('@helmquest.edu.ph'))) {
       try {
         const response = await window.firebaseApi.loginInstructor(email, password);
         const instructorData = response.instructor;

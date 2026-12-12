@@ -76,7 +76,7 @@ test('admin overview renders actual aligned account, course and saved-result met
 test('admin overview uses real API data with a bounded request and clear retry state', () => {
   assert.match(dashboardSource, /System Overview/);
   assert.match(dashboardSource, /currentSection\.title/);
-  assert.match(dashboardSource, /'x-user-id': adminId\.value/);
+  assert.match(dashboardSource, /headers: sessionHeaders\(\)/);
   assert.match(dashboardSource, /20_000/);
   assert.match(dashboardSource, /AbortController/);
   assert.match(dashboardSource, /statsError/);

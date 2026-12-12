@@ -21,9 +21,14 @@ import adminRoutes from './routes/admin.js';
 import missionScoresRoutes from './routes/mission_scores.js';
 import quizScoresRoutes from './routes/quiz_scores.js';
 import learningMaterialsRoutes from './routes/learningMaterials.js';
+import { createActivityRouter } from './routes/activityRouter.js';
+import { auditMutations } from './services/activity.js';
+import { verifySession } from './services/authSession.js';
+import { requireMissionUser } from './middleware/missionAccess.js';
+import { requireAdmin } from './middleware/requireAdmin.js';
 
 // Import Firebase Admin initialization
-import './config/firebase-admin.js';
+import { db } from './config/firebase-admin.js';
 
 // Load environment variables
 dotenv.config();
@@ -78,6 +83,8 @@ app.get('/health', (req, res) => {
 });
 
 // API routes
+app.use(API_PREFIX, auditMutations(db, verifySession));
+app.use(`${API_PREFIX}/activity`, createActivityRouter({ db, authenticate: requireMissionUser, authorizeAdmin: requireAdmin }));
 app.use(`${API_PREFIX}/auth`, authRoutes);
 app.use(`${API_PREFIX}/students`, studentsRoutes);
 app.use(`${API_PREFIX}/instructors`, instructorsRoutes);

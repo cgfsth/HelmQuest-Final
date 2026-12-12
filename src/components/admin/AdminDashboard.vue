@@ -27,6 +27,7 @@
               @click="selectTab(tab.id)"
             >
               <LibraryBig v-if="tab.id === 'materials'" class="hub-nav-icon" :size="20" aria-hidden="true" />
+              <ClipboardList v-else-if="tab.id === 'activity'" class="hub-nav-icon" :size="20" aria-hidden="true" />
               <span v-else class="hub-nav-icon" aria-hidden="true">{{ tab.icon }}</span>
               <span>{{ tab.label }}</span>
             </button>
@@ -72,6 +73,7 @@
               :admin-id="adminId"
             />
             <LearningMaterials v-else-if="activeTab === 'materials'" :key="currentUser.id" :current-user="currentUser" role="admin" :prepare-access="prepareMaterialsAccess" />
+            <ActivityLog v-else-if="activeTab === 'activity'" />
             <GlobalStudentView
               v-else
               :admin-id="adminId"
@@ -85,11 +87,12 @@
 
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
-import { LibraryBig } from '@lucide/vue';
-import { API_BASE_URL } from '../../api/firebaseApi.js';
+import { ClipboardList, LibraryBig } from '@lucide/vue';
+import { API_BASE_URL, sessionHeaders } from '../../api/firebaseApi.js';
 import SystemOverview from './SystemOverview.vue';
 import InstructorManagement from './InstructorManagement.vue';
 import GlobalStudentView from './GlobalStudentView.vue';
+import ActivityLog from './ActivityLog.vue';
 const LearningMaterials = defineAsyncComponent(() => import('../materials/LearningMaterials.vue'));
 
 const props = defineProps({
@@ -106,10 +109,12 @@ const tabs = [
   { id: 'overview', label: 'Overview', icon: '📊' },
   { id: 'instructors', label: 'Instructors', icon: '🧑‍🏫' },
   { id: 'students', label: 'Students', icon: '👥' },
-  { id: 'materials', label: 'Syllabus Management' }
+  { id: 'materials', label: 'Syllabus Management' },
+  { id: 'activity', label: 'Activity Logs' }
 ];
 
 const sectionCopy = {
+  activity: { title: 'Activity Logs', subtitle: 'Search and review recorded system transactions.' },
   materials: { title: 'Syllabus Management', subtitle: 'Manage course documents and instructor assignments.' },
   overview: {
     title: 'System Overview',
@@ -148,7 +153,7 @@ async function loadStats() {
 
   try {
     const response = await fetch(`${API_BASE_URL}/admin/stats`, {
-      headers: { 'x-user-id': adminId.value },
+      headers: sessionHeaders(),
       signal: controller.signal
     });
     const data = await response.json().catch(() => ({}));

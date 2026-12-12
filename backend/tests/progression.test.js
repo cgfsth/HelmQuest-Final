@@ -2,6 +2,7 @@ import { jest, test, expect, beforeEach } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import bcrypt from 'bcrypt';
+import { issueSession } from '../services/authSession.js';
 
 // In-memory Firestore adapter: run the actual backend routes/services without live writes.
 const collections = new Map();
@@ -17,6 +18,7 @@ function reference(name, id) {
   return {
     id,
     collectionName: name,
+    collection: sub => query(`${name}/${id}/${sub}`),
     async get() {
       const data = bucket(name).get(id);
       return { id, ref: reference(name, id), exists: data !== undefined, data: () => structuredClone(data) };
@@ -29,7 +31,7 @@ function reference(name, id) {
 }
 function query(name, filters = [], maximum = Infinity) {
   return {
-    doc: id => reference(name, id),
+    doc: (id = `new-${++nextId}`) => reference(name, id),
     where: (key, operator, value) => query(name, [...filters, [key, operator, value]], maximum),
     limit: count => query(name, filters, count),
     async get() {
@@ -48,6 +50,12 @@ function query(name, filters = [], maximum = Infinity) {
 }
 const db = {
   collection: name => query(name),
+  batch() {
+    const entries = [];
+    return { set: (ref, data) => entries.push([ref, data]), commit: async () => {
+      for (const [ref, data] of entries) await ref.update(data);
+    } };
+  },
   runTransaction(callback) {
     // Model Firestore's serializable transactions, including atomic commit failure.
     const operation = transactionTail.then(async () => {
@@ -84,8 +92,13 @@ beforeEach(() => {
   updates = [];
   failNextCommit = false;
   bucket('students').set('student', { xp: 0, rank: 'Deck Hand', name: 'Preserve', unrelated: { value: true } });
+  bucket('students').set('other-student', { status: 'active' });
+  bucket('instructor').set('instructor', { status: 'active' });
   bucket('missions').set('mission', { xp_reward: 500 });
 });
+
+const submitScore = (route, payload) => request(app).post(route)
+  .set('Authorization', 'Bearer ' + issueSession(payload.studentId, 'student')).send(payload);
 
 const missionPayload = (score, passed, completedAt = '2026-10-06T00:00:00Z') => ({
   studentId: 'student', missionId: 'mission', score, passed, completedAt
@@ -97,7 +110,7 @@ const quizPayload = (score = 50, completedAt = '2026-10-06T00:00:00Z') => ({
 });
 
 test('trusted post-docking quiz persistence works after the saved simulation pass without changing rewards', async () => {
-  await request(app).post('/mission-scores').send(missionPayload(90, true)).expect(201);
+  await submitScore('/mission-scores', missionPayload(90, true)).expect(201);
   const before = bucket('students').get('student').xp;
   const ordinary = await saveQuizResult(quizPayload(80));
   expect(ordinary.skipped).toBe(true);
@@ -172,8 +185,8 @@ test('student with no saved quizzes receives a successful empty quiz history', a
 });
 
 test('failed retries replace the same mission document with the latest score and never award XP', async () => {
-  const first = await request(app).post('/mission-scores').send(missionPayload(20, false)).expect(201);
-  const retry = await request(app).post('/mission-scores').send(missionPayload(65, false, '2026-10-06T01:00:00Z')).expect(200);
+  const first = await submitScore('/mission-scores', missionPayload(20, false)).expect(201);
+  const retry = await submitScore('/mission-scores', missionPayload(65, false, '2026-10-06T01:00:00Z')).expect(200);
   expect(retry.body.scoreId).toBe(first.body.scoreId);
   expect(retry.body.data.score).toBe(65);
   expect(retry.body.data.createdAt).toBe(first.body.data.createdAt);
@@ -182,14 +195,14 @@ test('failed retries replace the same mission document with the latest score and
 });
 
 test('failed retry can pass once; later practice preserves the score, timestamp, and XP forever', async () => {
-  const failed = await request(app).post('/mission-scores').send(missionPayload(20, false)).expect(201);
-  const passed = await request(app).post('/mission-scores').send(missionPayload(85, true, '2026-10-06T01:00:00Z')).expect(200);
+  const failed = await submitScore('/mission-scores', missionPayload(20, false)).expect(201);
+  const passed = await submitScore('/mission-scores', missionPayload(85, true, '2026-10-06T01:00:00Z')).expect(200);
   expect(passed.body.scoreId).toBe(failed.body.scoreId);
   expect(passed.body.xpAwarded).toBe(500);
   const persisted = structuredClone(bucket('mission_score').get(passed.body.scoreId));
   const writes = updates.length;
   for (const [score, isPass] of [[99, true], [0, false]]) {
-    const practice = await request(app).post('/mission-scores').send(missionPayload(score, isPass, '2026-10-08T00:00:00Z')).expect(200);
+    const practice = await submitScore('/mission-scores', missionPayload(score, isPass, '2026-10-08T00:00:00Z')).expect(200);
     expect(practice.body.skipped).toBe(true);
     expect(practice.body.reason).toBe('mission_already_passed');
     expect(practice.body.xpAwarded).toBe(0);
@@ -202,7 +215,7 @@ test('failed retry can pass once; later practice preserves the score, timestamp,
 
 test('concurrent first mission saves create one document and award XP only once', async () => {
   const responses = await Promise.all(Array.from({ length: 6 }, () =>
-    request(app).post('/mission-scores').send(missionPayload(85, true))));
+    submitScore('/mission-scores', missionPayload(85, true))));
   expect(responses.every(response => [200, 201].includes(response.status))).toBe(true);
   expect(new Set(responses.map(response => response.body.scoreId)).size).toBe(1);
   expect(responses.reduce((total, response) => total + response.body.xpAwarded, 0)).toBe(500);
@@ -212,10 +225,10 @@ test('concurrent first mission saves create one document and award XP only once'
 
 test('an atomic commit failure leaves both XP and result untouched; retry succeeds once', async () => {
   failNextCommit = true;
-  await request(app).post('/mission-scores').send(missionPayload(85, true)).expect(500);
+  await submitScore('/mission-scores', missionPayload(85, true)).expect(500);
   expect(bucket('mission_score').size).toBe(0);
   expect(bucket('students').get('student').xp).toBe(0);
-  const retry = await request(app).post('/mission-scores').send(missionPayload(85, true)).expect(201);
+  const retry = await submitScore('/mission-scores', missionPayload(85, true)).expect(201);
   expect(retry.body.xpAwarded).toBe(500);
   expect(bucket('mission_score').size).toBe(1);
 });
@@ -224,7 +237,7 @@ test('legacy duplicate mission documents with any passed result cannot be overwr
   bucket('mission_score').set('old-failed', { ...missionPayload(20, false), xpAwarded: false });
   bucket('mission_score').set('old-passed', { ...missionPayload(80, true), xpAwarded: false });
   const before = structuredClone([...bucket('mission_score')]);
-  const response = await request(app).post('/mission-scores').send(missionPayload(99, true)).expect(200);
+  const response = await submitScore('/mission-scores', missionPayload(99, true)).expect(200);
   expect(response.body.scoreId).toBe('old-passed');
   expect(response.body.skipped).toBe(true);
   expect([...bucket('mission_score')]).toEqual(before);
@@ -233,7 +246,7 @@ test('legacy duplicate mission documents with any passed result cannot be overwr
 
 test('legacy failed document IDs and unrelated fields survive retry updates', async () => {
   bucket('mission_score').set('legacy-id', { ...missionPayload(20, false), unrelated: 'preserve', createdAt: '2026-10-01' });
-  const response = await request(app).post('/mission-scores').send(missionPayload(65, false)).expect(200);
+  const response = await submitScore('/mission-scores', missionPayload(65, false)).expect(200);
   expect(response.body.scoreId).toBe('legacy-id');
   expect(bucket('mission_score').size).toBe(1);
   expect(bucket('mission_score').get('legacy-id').unrelated).toBe('preserve');
@@ -241,8 +254,8 @@ test('legacy failed document IDs and unrelated fields survive retry updates', as
 });
 
 test('quiz retries preserve the first result even if module context changes or another endpoint saves', async () => {
-  const first = await request(app).post('/quiz-scores').send(quizPayload()).expect(201);
-  const retry = await request(app).post('/quiz-scores').send({ ...quizPayload(90, '2026-10-06T01:00:00Z'), moduleId: 'other-module' }).expect(200);
+  const first = await submitScore('/quiz-scores', quizPayload()).expect(201);
+  const retry = await submitScore('/quiz-scores', { ...quizPayload(90, '2026-10-06T01:00:00Z'), moduleId: 'other-module' }).expect(200);
   expect(retry.body.scoreId).toBe(first.body.scoreId);
   expect(retry.body.skipped).toBe(true);
   expect(retry.body.reason).toBe('quiz_already_completed');
@@ -258,52 +271,52 @@ test('quiz retries preserve the first result even if module context changes or a
 
 test('concurrent quiz submissions create one document per student and quiz', async () => {
   const responses = await Promise.all(Array.from({ length: 6 }, () =>
-    request(app).post('/quiz-scores').send(quizPayload())));
+    submitScore('/quiz-scores', quizPayload())));
   expect(responses.every(response => [200, 201].includes(response.status))).toBe(true);
   expect(new Set(responses.map(response => response.body.scoreId)).size).toBe(1);
   expect(bucket('quiz_score').size).toBe(1);
 });
 
 test('completed quiz stays fixed while a failed mission improves and passes', async () => {
-  const quiz = await request(app).post('/quiz-scores').send(quizPayload(100)).expect(201);
-  await request(app).post('/mission-scores').send(missionPayload(20, false)).expect(201);
-  const retry = await request(app).post('/quiz-scores').send(quizPayload(80, '2026-10-06T01:00:00Z')).expect(200);
+  const quiz = await submitScore('/quiz-scores', quizPayload(100)).expect(201);
+  await submitScore('/mission-scores', missionPayload(20, false)).expect(201);
+  const retry = await submitScore('/quiz-scores', quizPayload(80, '2026-10-06T01:00:00Z')).expect(200);
   expect(retry.body.data['Quiz-score-percentage']).toBe(100);
   expect(retry.body.skipped).toBe(true);
-  await request(app).post('/mission-scores').send(missionPayload(85, true, '2026-10-06T02:00:00Z')).expect(200);
+  await submitScore('/mission-scores', missionPayload(85, true, '2026-10-06T02:00:00Z')).expect(200);
   const persisted = structuredClone(bucket('quiz_score').get(quiz.body.scoreId));
-  const practice = await request(app).post('/quiz-scores').send(quizPayload(0, '2026-10-08T00:00:00Z')).expect(200);
+  const practice = await submitScore('/quiz-scores', quizPayload(0, '2026-10-08T00:00:00Z')).expect(200);
   expect(practice.body.skipped).toBe(true);
   expect(bucket('quiz_score').get(quiz.body.scoreId)).toEqual(persisted);
   expect(bucket('quiz_score').size).toBe(1);
 });
 
 test('no quiz document is created by practice when the mission already passed', async () => {
-  await request(app).post('/mission-scores').send(missionPayload(85, true)).expect(201);
-  const practice = await request(app).post('/quiz-scores').send(quizPayload()).expect(200);
+  await submitScore('/mission-scores', missionPayload(85, true)).expect(201);
+  const practice = await submitScore('/quiz-scores', quizPayload()).expect(200);
   expect(practice.body.skipped).toBe(true);
   expect(practice.body.scoreId).toBeNull();
   expect(bucket('quiz_score').size).toBe(0);
 });
 
 test('older delayed failed mission and quiz saves cannot replace the latest retry', async () => {
-  await request(app).post('/mission-scores').send(missionPayload(65, false, '2026-10-06T02:00:00Z')).expect(201);
-  const mission = await request(app).post('/mission-scores').send(missionPayload(20, false)).expect(200);
+  await submitScore('/mission-scores', missionPayload(65, false, '2026-10-06T02:00:00Z')).expect(201);
+  const mission = await submitScore('/mission-scores', missionPayload(20, false)).expect(200);
   expect(mission.body.skipped).toBe(true);
   expect(mission.body.data.score).toBe(65);
-  await request(app).post('/quiz-scores').send(quizPayload(80, '2026-10-06T02:00:00Z')).expect(201);
-  const quiz = await request(app).post('/quiz-scores').send(quizPayload()).expect(200);
+  await submitScore('/quiz-scores', quizPayload(80, '2026-10-06T02:00:00Z')).expect(201);
+  const quiz = await submitScore('/quiz-scores', quizPayload()).expect(200);
   expect(quiz.body.skipped).toBe(true);
   expect(quiz.body.data['Quiz-score-percentage']).toBe(80);
 });
 
 test('different students and different missions/quizzes keep separate records', async () => {
-  await request(app).post('/mission-scores').send(missionPayload(20, false)).expect(201);
-  await request(app).post('/mission-scores').send({ ...missionPayload(20, false), missionId: 'other-mission' }).expect(201);
-  await request(app).post('/mission-scores').send({ ...missionPayload(20, false), studentId: 'other-student' }).expect(201);
-  await request(app).post('/quiz-scores').send(quizPayload()).expect(201);
-  await request(app).post('/quiz-scores').send({ ...quizPayload(), quizId: 'other-quiz' }).expect(201);
-  await request(app).post('/quiz-scores').send({ ...quizPayload(), studentId: 'other-student' }).expect(201);
+  await submitScore('/mission-scores', missionPayload(20, false)).expect(201);
+  await submitScore('/mission-scores', { ...missionPayload(20, false), missionId: 'other-mission' }).expect(201);
+  await submitScore('/mission-scores', { ...missionPayload(20, false), studentId: 'other-student' }).expect(201);
+  await submitScore('/quiz-scores', quizPayload()).expect(201);
+  await submitScore('/quiz-scores', { ...quizPayload(), quizId: 'other-quiz' }).expect(201);
+  await submitScore('/quiz-scores', { ...quizPayload(), studentId: 'other-student' }).expect(201);
   expect(bucket('mission_score').size).toBe(3);
   expect(bucket('quiz_score').size).toBe(3);
 });
@@ -312,7 +325,7 @@ test('legacy quiz saves without missionId cannot overwrite a passed synthetic mi
   bucket('mission_score').set('legacy-pass', { ...missionPayload(80, true), missionId: 'CUSTOM-module' });
   const payload = quizPayload();
   delete payload.missionId;
-  const practice = await request(app).post('/quiz-scores').send(payload).expect(200);
+  const practice = await submitScore('/quiz-scores', payload).expect(200);
   expect(practice.body.skipped).toBe(true);
   expect(bucket('quiz_score').size).toBe(0);
 });
@@ -320,7 +333,7 @@ test('legacy quiz saves without missionId cannot overwrite a passed synthetic mi
 test('legacy random quiz document remains unchanged on retry', async () => {
   bucket('quiz_score').set('legacy-quiz', { ...quizPayload(), instructorNote: 'preserve' });
   const before = structuredClone(bucket('quiz_score').get('legacy-quiz'));
-  const retry = await request(app).post('/quiz-scores').send(quizPayload(80, '2026-10-06T01:00:00Z')).expect(200);
+  const retry = await submitScore('/quiz-scores', quizPayload(80, '2026-10-06T01:00:00Z')).expect(200);
   expect(retry.body.scoreId).toBe('legacy-quiz');
   expect(bucket('quiz_score').size).toBe(1);
   expect(bucket('quiz_score').get('legacy-quiz').instructorNote).toBe('preserve');
@@ -328,15 +341,15 @@ test('legacy random quiz document remains unchanged on retry', async () => {
 });
 
 test('a failed quiz cannot be replaced by a later perfect quiz attempt', async () => {
-  const first = await request(app).post('/quiz-scores').send(quizPayload(0)).expect(201);
-  const retry = await request(app).post('/quiz-scores').send(quizPayload(100, '2026-10-08T00:00:00Z')).expect(200);
+  const first = await submitScore('/quiz-scores', quizPayload(0)).expect(201);
+  const retry = await submitScore('/quiz-scores', quizPayload(100, '2026-10-08T00:00:00Z')).expect(200);
   expect(retry.body.skipped).toBe(true);
   expect(retry.body.data).toEqual(first.body.data);
   expect(bucket('quiz_score').get(first.body.scoreId)['raw-score']).toBe(0);
 });
 
 test('repeated and concurrent grading reuses one quiz result and preserves grading fields', async () => {
-  const quiz = await request(app).post('/quiz-scores').send(quizPayload()).expect(201);
+  const quiz = await submitScore('/quiz-scores', quizPayload()).expect(201);
   const payload = { score: 80, validation: [true, false], feedback: 'Reviewed', gradedBy: 'instructor' };
   const responses = await Promise.all(Array.from({ length: 3 }, () =>
     request(app).post(`/quizzes/submissions/${quiz.body.scoreId}/grade`).send(payload)));
@@ -364,7 +377,7 @@ test('refresh repairs a legacy student without changing XP or unrelated fields; 
 });
 
 test('passed mission promotes at exact threshold and persists corresponding rank badges', async () => {
-  const response = await request(app).post('/mission-scores').send({ studentId: 'student', missionId: 'mission', score: 80, passed: true, completedAt: '2026-10-06T00:00:00Z' }).expect(201);
+  const response = await submitScore('/mission-scores', { studentId: 'student', missionId: 'mission', score: 80, passed: true, completedAt: '2026-10-06T00:00:00Z' }).expect(201);
   expect(response.body.xpAwarded).toBe(500);
   expect(response.body.totalXp).toBe(500);
   expect(response.body.rankId).toBe('ordinary_seaman');
@@ -377,7 +390,7 @@ test('passed mission promotes at exact threshold and persists corresponding rank
 
 test('one passed mission can promote through multiple ranks using unchanged mission XP reward', async () => {
   bucket('missions').set('mission', { xp_reward: '7,000 XP' });
-  const response = await request(app).post('/mission-scores').send({ studentId: 'student', missionId: 'mission', score: 95, passed: true }).expect(201);
+  const response = await submitScore('/mission-scores', { studentId: 'student', missionId: 'mission', score: 95, passed: true }).expect(201);
   expect(response.body.xpAwarded).toBe(7000);
   expect(response.body.rankId).toBe('chief_officer');
   expect(bucket('students').get('student').badges).toHaveLength(7);
@@ -386,7 +399,7 @@ test('one passed mission can promote through multiple ranks using unchanged miss
 test('failed missions do not award XP or promote, even when the score is high', async () => {
   bucket('students').set('student', { xp: 499, rank: 'Deck Cadet' });
   for (let retry = 0; retry < 3; retry++) {
-    const response = await request(app).post('/mission-scores').send({ studentId: 'student', missionId: 'mission', score: 95, passed: false });
+    const response = await submitScore('/mission-scores', { studentId: 'student', missionId: 'mission', score: 95, passed: false });
     expect(response.body.xpAwarded).toBe(0);
     expect(response.body.totalXp).toBe(499);
     expect(response.body.rankId).toBe('deck_cadet');
@@ -397,9 +410,9 @@ test('failed missions do not award XP or promote, even when the score is high', 
 
 test('repeated mission retries preserve duplicate marker, XP and badges', async () => {
   const payload = { studentId: 'student', missionId: 'mission', score: 80, passed: true, completedAt: '2026-10-06T00:00:00Z' };
-  await request(app).post('/mission-scores').send(payload).expect(201);
+  await submitScore('/mission-scores', payload).expect(201);
   for (let retry = 0; retry < 3; retry++) {
-    const response = await request(app).post('/mission-scores').send(payload).expect(200);
+    const response = await submitScore('/mission-scores', payload).expect(200);
     expect(response.body.xpAwarded).toBe(0);
     expect(response.body.totalXp).toBe(500);
   }
@@ -421,7 +434,7 @@ test('login returns normalized progression without a transaction or profile writ
     expect(response.body.student).not.toHaveProperty('password');
   }
   expect(transaction).not.toHaveBeenCalled();
-  expect(updates).toEqual([]);
+  expect(updates.filter(write => write.name === 'students')).toEqual([]);
   transaction.mockRestore();
 });
 
@@ -437,7 +450,7 @@ test('signup initializes Deck Cadet and Welcome Aboard without missions', async 
 test('course settings drive both backend awards and the configuration returned to the UI', async () => {
   const { DEFAULT_RANKS } = await import('../../shared/progression.js');
   bucket('course_settings').set('global', { ranks: DEFAULT_RANKS.map((rank, index) => ({ id: rank.id, minXp: index * 1000 })) });
-  await request(app).post('/mission-scores').send({ studentId: 'student', missionId: 'mission', score: 80, passed: true }).expect(201);
+  await submitScore('/mission-scores', { studentId: 'student', missionId: 'mission', score: 80, passed: true }).expect(201);
   const response = await request(app).get('/students/student').expect(200);
   expect(response.body.student.rankId).toBe('deck_cadet');
   expect(response.body.student.xpNextAt).toBe(1000);
@@ -447,11 +460,11 @@ test('course settings drive both backend awards and the configuration returned t
 test('synthetic custom mission ID looks up the actual mission and awards its configured XP once', async () => {
   bucket('missions').set('custom-mission-123', { xp_reward: 100 });
   const payload = { ...missionPayload(85, true), missionId: 'CUSTOM-custom-mission-123' };
-  const first = await request(app).post('/mission-scores').send(payload).expect(201);
+  const first = await submitScore('/mission-scores', payload).expect(201);
   expect(first.body.xpAwarded).toBe(100);
   expect(first.body.data.xpAmount).toBe(100);
   expect(first.body.data.xpAwarded).toBe(true);
-  const retry = await request(app).post('/mission-scores').send({ ...payload, missionId: 'custom-mission-123' }).expect(200);
+  const retry = await submitScore('/mission-scores', { ...payload, missionId: 'custom-mission-123' }).expect(200);
   expect(retry.body.skipped).toBe(true);
   expect(retry.body.scoreId).toBe(first.body.scoreId);
   expect(bucket('mission_score').size).toBe(1);
@@ -460,11 +473,11 @@ test('synthetic custom mission ID looks up the actual mission and awards its con
 
 test('explicit zero rewards stay zero and unresolved missions are not marked as awarded', async () => {
   bucket('missions').set('zero', { xp_reward: 0, reward: '100 XP' });
-  const zero = await request(app).post('/mission-scores').send({ ...missionPayload(85, true), missionId: 'CUSTOM-zero' }).expect(201);
+  const zero = await submitScore('/mission-scores', { ...missionPayload(85, true), missionId: 'CUSTOM-zero' }).expect(201);
   expect(zero.body.xpAwarded).toBe(0);
   expect(zero.body.data.xpAwarded).toBe(false);
   expect(zero.body.data.xpProcessed).toBe(true);
-  const missing = await request(app).post('/mission-scores').send({ ...missionPayload(85, true), missionId: 'CUSTOM-missing' }).expect(201);
+  const missing = await submitScore('/mission-scores', { ...missionPayload(85, true), missionId: 'CUSTOM-missing' }).expect(201);
   expect(missing.body.data.xpAwarded).toBe(false);
   expect(missing.body.data.xpProcessed).toBe(false);
   expect(bucket('students').get('student').xp).toBe(0);
@@ -472,7 +485,7 @@ test('explicit zero rewards stay zero and unresolved missions are not marked as 
 
 test('a failed legacy zero-XP marker does not lock out a valid passed retry', async () => {
   bucket('mission_score').set('failed-marker', { ...missionPayload(20, false), xpAwarded: true, xpAmount: 0 });
-  const response = await request(app).post('/mission-scores').send(missionPayload(85, true)).expect(200);
+  const response = await submitScore('/mission-scores', missionPayload(85, true)).expect(200);
   expect(response.body.skipped).toBe(false);
   expect(response.body.xpAwarded).toBe(500);
 });
@@ -526,7 +539,7 @@ test('total-XP lookup deduplicates aliases and uses the same configured reward a
 
 test('lesson practical scores cannot bypass their instrument grading through the legacy endpoint',async()=>{
   bucket('missions').set('mission',{xp_reward:500,lessonScoring:{version:'lesson-score-v1'}});
-  await request(app).post('/mission-scores').send(missionPayload(100,true)).expect(409);
+  await submitScore('/mission-scores', missionPayload(100,true)).expect(409);
   expect(bucket('mission_score').size).toBe(0);expect(bucket('students').get('student').xp).toBe(0);
 });
 test('knowledge practice remains neutral, persists once and does not lower numeric mission averages',async()=>{

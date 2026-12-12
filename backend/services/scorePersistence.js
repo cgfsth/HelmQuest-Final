@@ -3,6 +3,7 @@ import { db } from '../config/firebase-admin.js';
 import { deriveProgression, studentTotalXp, studentProgressionFields } from '../../shared/progression.js';
 import { loadRankSettings } from './progression.js';
 import { canonicalMissionId, missionIdAliases, readMissionReward, hasMissionCompletion } from './missionRewards.js';
+import { writeActivity } from './activity.js';
 
 export function scoreDocumentId(...parts) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -51,7 +52,22 @@ function missionIsLocked(document) {
   return document && (hasMissionCompletion(document.data()) || (document.data().lessonScoring?.mode==='knowledge' && document.data().completion?.verified===true));
 }
 
-export async function saveMissionResult(input) {
+function recordTrainingResult(transaction, input, actor, kind, title, targetId) {
+  if (actor?.role !== 'student' || actor.id !== input.studentId) return;
+  const instructorId = actor.instructorid || actor.instructorId;
+  const outcome = input.passed ? 'Passed' : 'Needs review';
+  const label = title || kind;
+  writeActivity(db, transaction, {
+    actor, action: `Submit ${kind.toLowerCase()} result`, module: `${kind} results`,
+    description: label, targetId, status: outcome,
+    notifications: instructorId ? [{
+      recipient: { role: 'instructor', id: instructorId }, title: `${kind} result submitted`,
+      message: `${actor.name || 'A student'} submitted ${label}. ${outcome}.`
+    }] : []
+  });
+}
+
+export async function saveMissionResult(input, { actor } = {}) {
   const settings = await loadRankSettings();
   return db.runTransaction(async transaction => {
     const { existing, reference } = await missionResult(transaction, input.studentId, input.missionId);
@@ -98,6 +114,7 @@ export async function saveMissionResult(input) {
       if (Object.keys(patch).length) transaction.update(studentRef, patch);
     }
     transaction.set(existing?.ref ?? reference, data, { merge: true });
+    recordTrainingResult(transaction, input, actor, 'Mission', input.missionTitle, input.missionId);
     return {
       ...response, data, skipped: false, xpAwarded, totalXp,
       rank: rank.name, rankId: rank.id, rankChanged: rank.id !== previousRank.id
@@ -105,7 +122,7 @@ export async function saveMissionResult(input) {
   });
 }
 
-export async function saveQuizResult(input, { allowAfterSimulation = false } = {}) {
+export async function saveQuizResult(input, { allowAfterSimulation = false, actor } = {}) {
   return db.runTransaction(async transaction => {
     // Quiz IDs are stable even when the module/context supplied by a client changes.
     const keys = input.quizId ? { studentId: input.studentId, quizId: input.quizId }
@@ -143,6 +160,7 @@ export async function saveQuizResult(input, { allowAfterSimulation = false } = {
     const data = { ...input, createdAt: existing?.data().createdAt ?? now,
       ...(existing ? { updatedAt: now } : {}) };
     transaction.set(existing?.ref ?? reference, data, { merge: true });
+    recordTrainingResult(transaction, input, actor, 'Quiz', input.quizTitle, input.quizId || input.moduleId);
     return { ...response, data, skipped: false };
   });
 }

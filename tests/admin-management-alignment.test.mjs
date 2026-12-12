@@ -8,7 +8,7 @@ const instructor = read('../src/components/admin/InstructorManagement.vue');
 const students = read('../src/components/admin/GlobalStudentView.vue');
 const dashboard = read('../src/components/admin/AdminDashboard.vue');
 
-test('admin management components compile and receive the signed-in admin ID', () => {
+test('admin management components compile and attach the signed administrator session', () => {
   for (const [filename, source] of [
     ['InstructorManagement.vue', instructor],
     ['GlobalStudentView.vue', students]
@@ -18,7 +18,7 @@ test('admin management components compile and receive the signed-in admin ID', (
     const compiled = compileTemplate({ source: parsed.descriptor.template.content, filename, id: filename });
     assert.deepEqual(compiled.errors, []);
     assert.match(source, /adminId:\s*\{\s*type:\s*String/);
-    assert.match(source, /'x-user-id': props\.adminId \|\| 'admin-root'/);
+    assert.match(source, /\.\.\.sessionHeaders\(\)/);
     assert.match(source, /REQUEST_TIMEOUT_MS = 20000/);
   }
   assert.match(dashboard, /<InstructorManagement[\s\S]*?:admin-id="adminId"/);

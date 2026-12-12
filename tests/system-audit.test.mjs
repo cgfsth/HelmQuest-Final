@@ -245,6 +245,7 @@ test('a late actual API save cannot display XP or refresh the account that signe
   let resolve;
   const context={trainingRunMetrics:ref({}),currentUser:ref({id:'student'}),
     fetch:()=>new Promise(done=>resolve=done),console:{log(){},error(){}},
+    firebaseApi:{sessionHeaders:()=>({ Authorization: 'Bearer test-session' })},
     showAchievement(){assert.fail('Stale XP notification');},refreshCurrentUser(){assert.fail('Stale account refresh');}};
   const save=appFunction('saveMissionScoreToFirestore',context);
   const pending=save({studentId:'student',missionId:'mission',score:100,passed:true});

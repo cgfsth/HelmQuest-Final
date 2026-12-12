@@ -28,7 +28,11 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
     console: { error() {} },
     proceedWithAuthentication: async user => { users.push(user); await proceed?.(user); },
     firebaseApi: {
-      clearSession() { calls.push('clear'); },
+      loginAdmin: async (email, password) => {
+        calls.push(['admin', email, password]);
+        if (email !== 'admin@helmquest.local') throw new Error('Invalid administrator credentials.');
+        return { user: { id: 'admin-root', role: 'admin' } };
+      },
       loginDemo: async (...args) => { calls.push(['demo', ...args]); return api?.(...args) ?? { user: {} }; },
       loginStudent: async (...args) => { calls.push(['student', ...args]); return api?.(...args) ?? { student: { id: 's1', status: 'active', xp: 10 } }; },
       loginInstructor: async (...args) => { calls.push(['instructor', ...args]); return api?.(...args) ?? { instructor: { id: 'i1', status: 'active' } }; },
@@ -66,12 +70,12 @@ for (const role of ['student', 'instructor']) {
   });
 }
 
-test('admin submits once locally and demo users retain their server-session login path', async () => {
+test('admin and demo users acquire a server session', async () => {
   const dashboard = deferred();
   const admin = login({ role: 'admin', proceed: () => dashboard.promise });
   const pending = admin.mockAuthenticate();
   await admin.mockAuthenticate();
-  assert.deepEqual(admin.calls, ['clear']);
+  assert.deepEqual(admin.calls, [['admin', 'admin@helmquest.local', 'password']]);
   assert.equal(admin.users.length, 1);
   dashboard.resolve(); await pending;
   assert.equal(admin.authSubmitting.value, false);
