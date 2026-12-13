@@ -816,20 +816,6 @@
             </div>
           </label>
           <label class="auth-field">
-            <span>SELECT INSTRUCTOR</span>
-            <div class="input-wrapper">
-              <span class="input-icon">👨‍🏫</span>
-              <select class="auth-input" v-model="signupForm.instructorId" required>
-                <option value="" disabled>
-                  {{ availableInstructors.length === 0 ? 'Loading instructors...' : 'Choose your instructor' }}
-                </option>
-                <option v-for="instructor in availableInstructors" :key="instructor.id" :value="instructor.id">
-                  {{ instructor.name }}
-                </option>
-              </select>
-            </div>
-          </label>
-          <label class="auth-field">
             <span>PASSWORD</span>
             <div class="password-input-wrapper">
               <span class="input-icon">🔒</span>
@@ -861,23 +847,25 @@
         </form>
 
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
-          :token="accountEmailToken" :initial-email="authForm.email"
-          @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
+          :token="accountEmailToken" :initial-email="authMode === 'resend' ? signupForm.email || authForm.email : authForm.email"
+          @back="switchAuthMode(authMode === 'resend' ? 'signup' : 'signin')" @request-new="switchAuthMode" />
 
         <div v-if="authMode === 'signin' || authMode === 'signup'" class="auth-mode-switch">
           <button v-if="authMode === 'signin' && !adminLoginMode" type="button" class="auth-mode-link"
             :disabled="authSubmitting" @click="switchAuthMode('forgot')">Forgot password?</button>
           <template v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode">
-            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('resend')">
-              Resend verification email
-            </button>
             <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signup')">
               No account? <strong>Sign up as student</strong>
             </button>
           </template>
-          <button v-if="authMode === 'signup'" type="button" class="auth-mode-link" @click="switchAuthMode('signin')">
-            Already have an account? <strong>Sign in</strong>
-          </button>
+          <template v-if="authMode === 'signup'">
+            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('resend')">
+              Resend verification email
+            </button>
+            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signin')">
+              Already have an account? <strong>Sign in</strong>
+            </button>
+          </template>
         </div>
 
         <button type="button" class="auth-guest-link" :disabled="authSubmitting" @click="goToScreen('landing')">
@@ -1126,6 +1114,7 @@
               <button type="button" class="instructor-export-btn" @click="exportStudentRecords" :disabled="studentManagementLoading || !!studentManagementError || !filteredManagedStudents.length">Export CSV</button>
             </div>
           </div>
+          <InstructorEnrollment v-if="instructorTab === 'students'" :key="currentUser.id" @enrolled="fetchStudentManagement" />
           <div class="student-management-filters">
             <label class="student-search-field">
               <span>Search students</span>
@@ -1586,7 +1575,7 @@
           </button>
         </header>
 
-        <LearningMaterials v-if="hubTab === 'materials' && !isStudentPending" :key="currentUser.id" :current-user="currentUser" role="student" :prepare-access="prepareLearningMaterialsAccess" :initial-course-id="courseNavigation.studentId === currentUser.id ? courseNavigation.syllabusId : ''" :initial-lesson-id="courseNavigation.studentId === currentUser.id ? courseNavigation.lessonId : ''" @navigate-course="rememberCourse" @launch-simulation="launchCourseSimulation" />
+        <LearningMaterials v-if="hubTab === 'materials' && !isStudentPending" :key="currentUser.id" :current-user="currentUser" role="student" :prepare-access="prepareLearningMaterialsAccess" :initial-course-id="courseNavigation.studentId === currentUser.id ? courseNavigation.syllabusId : (currentUser.enrolledSyllabusId || '')" :initial-lesson-id="courseNavigation.studentId === currentUser.id ? courseNavigation.lessonId : ''" @navigate-course="rememberCourse" @launch-simulation="launchCourseSimulation" />
 
         <StudentSettings v-if="hubTab === 'settings'" :key="currentUser.id" :current-user="currentUser" :student-id="studentProfileExtras.studentId" :rank="demoStudent.rank" v-model:preferences="studentPreferences" :storage-notice="preferencesStorageNotice" @reset-preferences="resetStudentPreferences" />
 
@@ -3489,6 +3478,7 @@ import { setHarborPoleLightsVisible } from './helpers/harborPoleLights.js';
 import * as firebaseApi from './api/firebaseApi.js';
 import NotificationInbox from './components/NotificationInbox.vue';
 import AuthEmailFlow from './components/AuthEmailFlow.vue';
+import InstructorEnrollment from './components/InstructorEnrollment.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
 import { uniqueTrainingRecords, trainingRecordDate } from '../shared/trainingRecords.js';
 import { canViewMission, canManageMission, missionOwner } from '../shared/missionAccess.js';
@@ -5304,14 +5294,11 @@ const accountEmailTitles = {
   forgot: 'Forgot Password', resend: 'Resend Verification', verify: 'Verify Email',
   reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
 };
-const signupForm = ref({ studentId: '', name: '', email: '', password: '', instructorId: '' });
+const signupForm = ref({ studentId: '', name: '', email: '', password: '' });
 const signupSuccess = ref(false);
 
 // Pending student signups from Firestore
 const pendingStudentsFromFirestore = ref([]);
-
-// Available instructors for student signup
-const availableInstructors = ref([]);
 
 // All students from Firestore (active)
 const allStudentsFromFirestore = ref([]);
@@ -10655,9 +10642,8 @@ function signOut() {
   authError.value = '';
   authForm.value = { email: '', password: '' }; // Clear login form
   authMode.value = 'signin'; // Always reset to signin form
-  signupForm.value = { studentId: '', name: '', email: '', password: '', instructorId: '' }; // Clear signup form
+  signupForm.value = { studentId: '', name: '', email: '', password: '' }; // Clear signup form
   signupSuccess.value = false; // Reset signup success state
-  availableInstructors.value = []; // Clear instructors list
   showPassword.value = false; // Reset password visibility
   showPasswordStudent.value = false; // Reset student password visibility
   adminLoginMode.value = false; // Reset admin login mode
@@ -13175,11 +13161,6 @@ function switchAuthMode(mode) {
   if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
   signupSuccess.value = false;
-  
-  // Load instructors when switching to signup mode
-  if (mode === 'signup') {
-    loadAvailableInstructors();
-  }
 }
 
 function openAccountEmailLink() {
@@ -13197,49 +13178,6 @@ function openAccountEmailLink() {
 }
 
 /**
- * Load available instructors for student signup dropdown
- * 
- * Fetches all active instructors from the backend API to populate
- * the instructor selection dropdown during student registration.
- * Only active instructors are shown to prevent assignment to 
- * inactive accounts.
- * 
- * Error Handling:
- * - Gracefully handles API unavailability
- * - Filters out inactive instructors
- * - Sets empty array on errors to prevent UI issues
- */
-function loadAvailableInstructors() {
-  
-  if (!window.firebaseApi) {
-    console.error('❌ window.firebaseApi not available');
-    availableInstructors.value = [];
-    return;
-  }
-
-  window.firebaseApi.getAllInstructors()
-    .then(response => {
-      
-      if (!response || !response.instructors) {
-        console.error('❌ Invalid response structure:', response);
-        availableInstructors.value = [];
-        return;
-      }
-      
-      // Filter only active instructors for student assignment
-      const activeInstructors = response.instructors.filter(instructor => 
-        instructor.status === 'active' && !instructor.firstLoginRequired
-      );
-      
-      availableInstructors.value = activeInstructors;
-    })
-    .catch(error => {
-      console.error('❌ Error loading instructors:', error);
-      availableInstructors.value = [];
-    });
-}
-
-/**
  * Handle student self-signup. Records a pending account that awaits
  * instructor approval before it can sign in.
  */
@@ -13247,7 +13185,7 @@ async function submitStudentSignup() {
   if (authSubmitting.value) return;
   authError.value = '';
   signupSuccess.value = false;
-  const { studentId, name, password, instructorId } = signupForm.value;
+  const { studentId, name, password } = signupForm.value;
   const email = signupForm.value.email.trim().toLowerCase();
   if (!email.endsWith('@dnsc.edu.ph')) {
     authError.value = 'Use your DNSC email address (@dnsc.edu.ph).';
@@ -13259,9 +13197,9 @@ async function submitStudentSignup() {
   }
   authSubmitting.value = true;
   try {
-    const response = await firebaseApi.createStudent({ studentId: studentId.trim(), name: name.trim(), email, password, instructorId });
+    const response = await firebaseApi.createStudent({ studentId: studentId.trim(), name: name.trim(), email, password });
     authForm.value.email = email;
-    signupForm.value = { studentId: '', name: '', email: '', password: '', instructorId: '' };
+    signupForm.value = { studentId: '', name: '', email: '', password: '' };
     signupSuccess.value = response.message;
   } catch (error) {
     authError.value = error.message || 'Unable to create your student account.';
@@ -13437,7 +13375,9 @@ async function tryStudentAuthenticationFallback(email, password) {
       return;
     }
     if (studentData.status === 'pending') {
-      authError.value = 'Your account is pending instructor approval. You\'ll receive access once approved.';
+      authError.value = studentData.instructorid || studentData.instructorId
+        ? 'Your enrollment is pending. Contact your instructor for help.'
+        : 'Your email is verified. Ask your instructor to enroll you in your subject.';
       return;
     }
     if (studentData.status === 'rejected' || studentData.status === 'inactive') {
@@ -13450,6 +13390,7 @@ async function tryStudentAuthenticationFallback(email, password) {
       email: studentData.email,
       studentId: studentData.studentId,
       instructorid: studentData.instructorid || studentData.instructorId,
+      enrolledSyllabusId: studentData.enrolledSyllabusId,
       role: 'student',
       status: studentData.status,
       xp: studentTotalXp(studentData),
@@ -13528,6 +13469,7 @@ async function proceedWithAuthentication(user) {
       email: user.email, 
       studentId: user.studentId,
       instructorid: user.instructorid, // IMPORTANT: Must include instructorid for leaderboard filtering
+      enrolledSyllabusId: user.enrolledSyllabusId,
       status: user.status,
       xp: user.xp,
       total_xp: user.total_xp,
@@ -13549,7 +13491,10 @@ async function proceedWithAuthentication(user) {
     adminLoginMode.value = false;
 
     // Each student begins on their own overview, including an unfinished simulation guide.
-    if (user.role === 'student') hubTab.value = 'overview';
+    if (user.role === 'student') {
+      hubTab.value = 'overview';
+      if (user.enrolledSyllabusId) courseNavigation.value = { studentId: user.id, syllabusId: user.enrolledSyllabusId, lessonId: '' };
+    }
 
     // Role-specific initialization
     if (user.role === 'student') {

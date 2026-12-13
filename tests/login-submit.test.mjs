@@ -149,7 +149,7 @@ test('approval and account-status checks still prevent restricted logins and rel
     await view.mockAuthenticate();
     assert.equal(view.users.length, 0);
     assert.equal(view.authSubmitting.value, false);
-    assert.match(view.authError.value, status === 'pending' ? /approval/ : /disabled/);
+    assert.match(view.authError.value, status === 'pending' ? /enroll you in your subject/ : /disabled/);
   }
   const instructor = login({ role: 'instructor', api: async () => ({ instructor: { status: 'inactive' } }) });
   await instructor.mockAuthenticate();

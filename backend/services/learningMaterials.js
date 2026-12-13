@@ -57,8 +57,9 @@ export function validatePdf(file) {
 }
 
 // All ownership decisions use the current parent, including after reassignment.
-export function canReadSyllabus(record, user) {
-  if (user.role === 'student' && record.published === false) return false;
+export function canReadSyllabus(record, user, syllabusId) {
+  if (user.role === 'student' && (record.published === false ||
+      (user.enrolledSyllabusId && user.enrolledSyllabusId !== syllabusId))) return false;
   const owner = record.instructorId;
   return user.role === 'admin' || (typeof owner === 'string' && !!owner && ((user.role === 'instructor' && owner === user.id) ||
     (user.role === 'student' && owner === (user.instructorid || user.instructorId))));
@@ -75,7 +76,7 @@ export function createLearningMaterialsService({ db, bucket, timestamp, demos = 
   const usable = data => data?.status === 'active' && !!data.title?.trim() && (!!data.storagePath || !!data.syllabusId);
   function check(doc, user, write = false, allowDeleting = false) {
     const data = doc.exists && doc.data();
-    if (!data || (!usable(data) && !(allowDeleting && data.status === 'deleting')) || !(write ? canManageSyllabus(data, user) : canReadSyllabus(data, user))) fail(404, 'Material not found.');
+    if (!data || (!usable(data) && !(allowDeleting && data.status === 'deleting')) || !(write ? canManageSyllabus(data, user) : canReadSyllabus(data, user, doc.id))) fail(404, 'Material not found.');
     return data;
   }
   const managers = user => { if (!['admin', 'instructor'].includes(user.role)) fail(403, 'Only instructors and administrators can manage materials.'); };
@@ -117,7 +118,7 @@ export function createLearningMaterialsService({ db, bucket, timestamp, demos = 
     const docs = await query.get();
     const needle = String(search).slice(0, 180).toLocaleLowerCase();
     const names = new Map();
-    const items = docs.docs.filter(doc => usable(doc.data()) && canReadSyllabus(doc.data(), user) && doc.data().title.toLocaleLowerCase().includes(needle));
+    const items = docs.docs.filter(doc => usable(doc.data()) && canReadSyllabus(doc.data(), user, doc.id) && doc.data().title.toLocaleLowerCase().includes(needle));
     await Promise.all([...new Set(items.map(doc => doc.data().instructorId))].map(async id => {
       try { names.set(id, (await instructor(id)).name); } catch { names.set(id, 'Instructor'); }
     }));

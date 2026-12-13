@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { writeActivity } from './activity.js';
 import { accountLink, EmailDeliveryError, sendAccountEmail } from './accountEmailDelivery.js';
+import { isEnrollmentCourse } from './studentClassList.js';
 import {
   accountCollection, accountTime, allowedAccountLogin, normalizeAccountEmail, passwordFingerprint
 } from './accountSecurity.js';
@@ -60,7 +61,7 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
         subject: verification ? 'Verify your HelmQuest email' : 'Reset your HelmQuest password',
         button: verification ? 'Verify email' : 'Reset password',
         message: verification
-          ? 'Verify your email within 24 hours. Your instructor can review your enrollment after you verify it. If you did not register, ignore this message.'
+          ? 'Verify your email within 24 hours. You can access your subject once your instructor enrolls you. If you did not register, ignore this message.'
           : 'Use this one-time link within 30 minutes to choose a new password. If you did not request a reset, ignore this message.',
         link
       });
@@ -97,13 +98,21 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
       if (!profile || !record || !canSendAction(profile, purpose) || record.email !== normalizeAccountEmail(profile.email) ||
           record.digest !== digest(secret) || accountTime(record.expiresAt) <= time) return false;
       if (purpose === 'verify') {
-        transaction.update(profileRef, { emailVerifiedAt: new Date(time) });
+        const instructorId = profile.instructorid || profile.instructorId;
+        const course = profile.enrolledSyllabusId
+          ? (await transaction.get(db.collection('syllabi').doc(profile.enrolledSyllabusId))).data() : null;
+        const enrolled = isEnrollmentCourse(course, instructorId);
+        transaction.update(profileRef, { emailVerifiedAt: new Date(time), ...(enrolled && {
+          status: 'active', approvedBy: instructorId, approvedAt: new Date(time)
+        }) });
         writeActivity(db, transaction, {
           actor: { id: accountId, name: profile.name, role }, module: 'Enrollment', action: 'Verify email',
-          description: 'Verified the student email and sent the enrollment for instructor review.',
-          targetId: accountId, status: 'Pending',
-          notifications: [{ recipient: { role: 'instructor', id: profile.instructorid || profile.instructorId },
-            title: 'New enrollment request', message: `${profile.name || 'A student'} is waiting for your review in Students.` }]
+          description: enrolled ? 'Verified the student email and activated the subject enrollment.' : 'Verified the student email.',
+          targetId: accountId, status: enrolled ? 'Approved' : 'Success',
+          notifications: instructorId ? [{ recipient: { role: 'instructor', id: instructorId },
+            title: enrolled ? 'Enrollment completed' : 'New enrollment request',
+            message: enrolled ? `${profile.name || 'A student'} is enrolled in ${course.title}.`
+              : `${profile.name || 'A student'} verified their email. Review the enrollment in Students.` }] : []
         });
       } else {
         if (record.passwordVersion !== digest(profile.password)) return false;

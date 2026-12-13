@@ -23,10 +23,12 @@
     <p v-if="message" class="auth-success" role="status">{{ message }}</p>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
     <button v-if="error && (mode === 'verify' || mode === 'reset')" class="auth-mode-link" type="button"
-      :disabled="pending" @click="$emit('request-new', mode === 'verify' ? 'resend' : 'forgot')">
-      Request a new email
+      :disabled="pending" @click="$emit('request-new', mode === 'verify' ? 'signup' : 'forgot')">
+      {{ mode === 'verify' ? 'Go to student registration' : 'Request a new email' }}
     </button>
-    <button class="auth-mode-link" type="button" :disabled="pending" @click="$emit('back')">Back to sign in</button>
+    <button class="auth-mode-link" type="button" :disabled="pending" @click="$emit('back')">
+      {{ mode === 'resend' ? 'Back to student registration' : 'Back to sign in' }}
+    </button>
   </form>
 </template>
 
@@ -46,7 +48,7 @@ const instructions = {
     ? 'Enter your registered email. If your temporary password has expired, we will send a new invitation.'
     : 'Enter the address you registered with to receive a password reset link.',
   resend: 'Enter the DNSC email you used to create your student account.',
-  verify: 'Confirm this email address so your instructor can review your enrollment.',
+  verify: 'Confirm your DNSC email to complete registration and access your assigned subject once enrolled.',
   reset: 'Choose a new password with at least 8 characters.',
   'first-password': 'Choose a new password to activate your instructor account. Your temporary password will stop working.'
 };

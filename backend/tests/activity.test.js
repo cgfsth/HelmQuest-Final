@@ -8,12 +8,19 @@ import { createActivityRouter } from '../routes/activityRouter.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
 import { accountLink, EmailDeliveryError, renderAccountEmail } from '../services/accountEmailDelivery.js';
 import { runActivityOpeningNotices } from '../services/activityOpeningNotices.js';
+import { createLearningMaterialsService } from '../services/learningMaterials.js';
 
 import { createActivityStore } from './helpers/activityStore.js';
 
 const { db, records, listeners, whenIdle } = createActivityStore({
   'instructor/teacher': { role: 'instructor', name: 'Captain Sam', status: 'active' },
-  'instructor/other': { role: 'instructor', name: 'Captain Lee', status: 'active' }
+  'instructor/other': { role: 'instructor', name: 'Captain Lee', status: 'active' },
+  'syllabi/navigation-demo': { instructorId: 'teacher', title: 'Navigation', status: 'active', published: true,
+    storagePath: 'syllabi/navigation-demo/syllabus.pdf' },
+  'syllabi/seamanship-demo': { instructorId: 'teacher', title: 'Seamanship', status: 'active', published: true,
+    storagePath: 'syllabi/seamanship-demo/syllabus.pdf' },
+  'syllabi/other-navigation': { instructorId: 'other', title: 'Navigation Section B', status: 'active', published: true,
+    storagePath: 'syllabi/other-navigation/syllabus.pdf' }
 });
 const sentMail = [];
 jest.unstable_mockModule('../services/accountEmailDelivery.js', () => ({
@@ -71,21 +78,56 @@ test('enrollment sends a live notification, preserves read status, and records a
     expect((await waitFor(() => true)).items).toEqual([]);
 
     const api = request(base);
-    const signup = await api.post('/students/signup').send({
-      studentId: 'DEMO-001', name: 'Demo Cadet', email: 'cadet@dnsc.edu.ph', password: 'demonstration-only', instructorId: 'teacher'
-    }).expect(201);
+    const registration = {
+      studentId: 'DEMO-001', name: 'Demo Cadet', email: 'cadet@dnsc.edu.ph', password: 'demonstration-only'
+    };
+    const enrollment = { studentId: registration.studentId, email: registration.email, syllabusId: 'navigation-demo' };
+    await api.post('/students/enroll').set('Authorization', other).send(enrollment).expect(404);
+    const unregistered = await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(404);
+    expect(unregistered.body.message).toMatch(/register in HelmQuest first/i);
+    const emptyRoster = await api.get('/students/enrollments').query({ syllabusId: enrollment.syllabusId })
+      .set('Authorization', teacher).expect(200);
+    expect(emptyRoster.body.students).toEqual([]);
+
+    const signup = await api.post('/students/signup').send(registration).expect(201);
     expect(signup.body.emailSent).toBe(true);
-    const verification = sentMail.find(mail => mail.to === 'cadet@dnsc.edu.ph');
+    await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
+    await api.post('/students/enroll').set('Authorization', other)
+      .send({ ...enrollment, syllabusId: 'other-navigation' }).expect(409);
+    await api.get('/students/enrollments').query({ syllabusId: enrollment.syllabusId }).set('Authorization', other).expect(404);
+    const waiting = await api.get('/students/enrollments').query({ syllabusId: enrollment.syllabusId })
+      .set('Authorization', teacher).expect(200);
+    expect(waiting.body.students).toEqual([{ studentId: registration.studentId, email: registration.email,
+      status: 'Awaiting email verification' }]);
+    const registrationMail = () => sentMail.filter(mail => mail.to === registration.email);
+    const [verification] = registrationMail();
     expect(renderAccountEmail(verification).html).toContain('HelmQuest anchor logo');
-    await api.post('/students/login').send({ email: 'cadet@dnsc.edu.ph', password: 'demonstration-only' }).expect(403);
+    await api.post('/students/login').send({ email: registration.email, password: registration.password }).expect(403);
+    await api.post('/students/signup').send(registration).expect(409);
+    await api.post('/auth/request-verification').send({ email: registration.email }).expect(404);
+    expect(registrationMail()).toHaveLength(1);
+
+    const resend = '/students/signup/resend-verification';
+    const [actionPath, action] = [...records.entries()].find(([key, data]) =>
+      key.startsWith('accountEmailActions/') && data.email === registration.email);
+    records.set(actionPath, { ...action, requestedAt: Date.now() - 61_000 });
+    await api.post(resend).send({ email: registration.email }).expect(202);
+    expect(registrationMail()).toHaveLength(2);
+    const replacement = registrationMail()[1];
     const approval = '/students/' + signup.body.studentId + '/approve';
     await api.put(approval).set('Authorization', teacher).expect(409);
     expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/instructor:'))).toHaveLength(0);
-    await api.post('/auth/verify-email').send({ token: emailToken(verification) }).expect(200);
     await api.post('/auth/verify-email').send({ token: emailToken(verification) }).expect(400);
+    await api.post('/auth/verify-email').send({ token: emailToken(replacement) }).expect(200);
+    await api.post('/auth/verify-email').send({ token: emailToken(replacement) }).expect(400);
+    const verifiedResend = await api.post(resend).send({ email: registration.email }).expect(202);
+    const unknownResend = await api.post(resend).send({ email: 'unknown@dnsc.edu.ph' }).expect(202);
+    expect(unknownResend.body).toEqual(verifiedResend.body);
+    expect(registrationMail()).toHaveLength(2);
+    expect(sentMail.some(mail => mail.to === 'unknown@dnsc.edu.ph')).toBe(false);
     const feed = await waitFor(value => value.items.length === 1 && value.unread === 1);
     const notice = feed.items[0];
-    expect(notice).toMatchObject({ title: 'New enrollment request', read: false });
+    expect(notice).toMatchObject({ title: 'Enrollment completed', read: false });
     const noticeUrl = '/activity/notifications/' + notice.id;
     await api.patch(noticeUrl).set('Authorization', other).send({ read: true }).expect(404);
     await api.patch(noticeUrl).set('Authorization', teacher).send({ read: true }).expect(200);
@@ -94,16 +136,20 @@ test('enrollment sends a live notification, preserves read status, and records a
     await waitFor(value => value.unread === 1 && value.items[0]?.read === false);
 
     await api.put(approval).set('Authorization', other).expect(404);
-    await api.put(approval).set('Authorization', teacher).expect(200);
     await api.put(approval).set('Authorization', teacher).expect(409);
-    expect([...records.entries()].filter(([key]) => key.startsWith('notificationInboxes/student:'))).toHaveLength(1);
+    const login = await api.post('/students/login').send({ email: registration.email, password: registration.password }).expect(200);
+    expect(login.body.sessionToken).toBeTruthy();
+    expect(login.body.student).toMatchObject({ status: 'active', instructorid: 'teacher', enrolledSyllabusId: 'navigation-demo' });
+    const roster = await api.get('/students/enrollments').query({ syllabusId: enrollment.syllabusId })
+      .set('Authorization', teacher).expect(200);
+    expect(roster.body.students[0].status).toBe('Enrolled');
 
     await api.get('/activity/activity-logs').set('x-user-id', 'admin-root').expect(401);
     await api.get('/activity/activity-logs').set('Authorization', teacher).expect(403);
-    const logs = await api.get('/activity/activity-logs').query({ role: 'instructor', search: 'approved' })
+    const logs = await api.get('/activity/activity-logs').query({ role: 'instructor', search: 'Enroll student' })
       .set('Authorization', admin).expect(200);
     expect(logs.body.logs).toHaveLength(1);
-    expect(logs.body.logs[0]).toMatchObject({ userId: 'teacher', userName: 'Captain Sam', status: 'Approved', action: 'Approve enrollment' });
+    expect(logs.body.logs[0]).toMatchObject({ userId: 'teacher', userName: 'Captain Sam', status: 'Pending', action: 'Enroll student' });
   } finally {
     const disconnected = whenIdle();
     controller.abort();
@@ -114,6 +160,35 @@ test('enrollment sends a live notification, preserves read status, and records a
   }
   expect(listeners.size).toBe(0);
 }, 15_000);
+
+test('an instructor can enroll a verified student who registered first, with access scoped to the chosen subject', async () => {
+  const api = request(app);
+  const teacher = token('teacher', 'instructor');
+  const student = { studentId: 'DEMO-002', name: 'Second Cadet', email: 'cadet-two@dnsc.edu.ph', password: 'demonstration-only' };
+  const signup = await api.post('/students/signup').send({ ...student, instructorId: 'other' }).expect(201);
+  const accountId = signup.body.studentId;
+  const link = emailToken(sentMail.find(mail => mail.to === student.email));
+  await api.post('/auth/verify-email').send({ token: link }).expect(200);
+  const credentials = { email: student.email, password: student.password };
+  const pending = await api.post('/students/login').send(credentials).expect(200);
+  expect(pending.body).not.toHaveProperty('sessionToken');
+  expect(pending.body.student).not.toHaveProperty('instructorid');
+
+  const enrollment = { email: student.email, studentId: student.studentId, syllabusId: 'seamanship-demo' };
+  await api.post('/students/enroll').send(enrollment).expect(401);
+  await api.post('/students/enroll').set('Authorization', teacher).send({ ...enrollment, studentId: 'WRONG' }).expect(409);
+  await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
+  await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
+
+  const login = await api.post('/students/login').send(credentials).expect(200);
+  expect(login.body.sessionToken).toBeTruthy();
+  const user = { ...login.body.student, role: 'student' };
+  expect(user).toMatchObject({ status: 'active', instructorid: 'teacher', enrolledSyllabusId: 'seamanship-demo' });
+  const materials = createLearningMaterialsService({ db });
+  expect((await materials.list(user)).syllabi.map(course => course.id)).toEqual(['seamanship-demo']);
+  await expect(materials.detail(user, 'navigation-demo')).rejects.toThrow('Material not found.');
+  expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/student:' + accountId + '/'))).toHaveLength(1);
+});
 
 test('instructor invitation can only create a restricted first-login credential', async () => {
   const api = request(app);

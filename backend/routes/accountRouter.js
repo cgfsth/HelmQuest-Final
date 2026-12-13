@@ -12,21 +12,18 @@ export function createAccountRouter({ db, now = Date.now, send }) {
   const emailRequestLimit = limitAccountAttempts({ limit: 40, windowMs: 15 * 60_000 });
   const passwordRequestLimit = limitAccountAttempts({ limit: 35, windowMs: 15 * 60_000 });
   const emailAcknowledgement = 'If the account is eligible, an email will arrive shortly. Check your spam folder too.';
-  const invalidLink = 'This link is invalid, expired, or already used. Request a new email from the sign-in screen.';
-
-  router.post(['/request-verification', '/forgot-password'], emailRequestLimit, async (req, res) => {
+  router.post('/forgot-password', emailRequestLimit, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const verification = req.path === '/request-verification';
-    const role = verification ? 'student' : req.body?.role;
+    const role = req.body?.role;
     const email = normalizeAccountEmail(req.body?.email);
     if (!accountCollection(role) || !validAccountEmail(email)) return res.status(400).json({ message: 'Enter a valid account email.' });
     try {
       const account = await findAccountByEmail(db, role, email);
       if (account) {
-        if (!verification && role === 'instructor' && account.data().firstLoginRequired === true) {
+        if (role === 'instructor' && account.data().firstLoginRequired === true) {
           await emailFlows.sendInstructorInvitation(account.id, { requireExpired: true });
         } else {
-          await emailFlows.sendAction(role, account.id, verification ? 'verify' : 'reset');
+          await emailFlows.sendAction(role, account.id, 'reset');
         }
       }
     } catch (error) {
@@ -44,9 +41,14 @@ export function createAccountRouter({ db, now = Date.now, send }) {
       return res.status(400).json({ message: 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.' });
     }
     try {
-      if (!await emailFlows.consumeAction(token, purpose, newPassword)) return res.status(400).json({ message: invalidLink });
+      if (!await emailFlows.consumeAction(token, purpose, newPassword)) {
+        const nextStep = purpose === 'verify'
+          ? 'If you still need to verify your email, request a new link from student registration.'
+          : 'Request a new reset email from the sign-in screen.';
+        return res.status(400).json({ message: 'This link is invalid, expired, or already used. ' + nextStep });
+      }
       res.json({ message: purpose === 'verify'
-        ? 'Email verified. Your instructor can now review your enrollment.'
+        ? 'Email verified. You can sign in once your instructor enrolls you in a subject.'
         : 'Password reset. Sign in with your new password.' });
     } catch (error) {
       console.error('Account link could not be completed:', error.code || error.name);

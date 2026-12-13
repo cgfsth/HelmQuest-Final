@@ -439,7 +439,7 @@ test('login returns normalized progression without a transaction or profile writ
 });
 
 test('signup initializes Deck Cadet and Welcome Aboard without missions', async () => {
-  const response = await request(app).post('/students/signup').send({ studentId: 'STU-1', name: 'New', email: 'new@dnsc.edu.ph', password: 'password', instructorId: 'instructor' }).expect(201);
+  const response = await request(app).post('/students/signup').send({ studentId: 'STU-1', name: 'New', email: 'new@dnsc.edu.ph', password: 'password' }).expect(201);
   const student = bucket('students').get(response.body.studentId);
   expect(student.xp).toBe(0);
   expect(student.rankId).toBe('deck_cadet');

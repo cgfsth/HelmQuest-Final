@@ -78,7 +78,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
   async function context(user, syllabusId, moduleId = null, write = false) {
     const parent = await ref('syllabi', syllabusId).get();
     const syllabus = parent.exists && parent.data();
-    if (!syllabus || syllabus.status !== 'active' || !(write ? canManageSyllabus(syllabus, user) : canReadSyllabus(syllabus, user))) fail(404, 'Course not found.');
+    if (!syllabus || syllabus.status !== 'active' || !(write ? canManageSyllabus(syllabus, user) : canReadSyllabus(syllabus, user, syllabusId))) fail(404, 'Course not found.');
     let module = null;
     if (moduleId) {
       const doc = await ref('syllabus_modules', moduleId).get();
@@ -341,7 +341,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
       const course = body.kind === 'module' ? await tx.get(ref('syllabi', data.syllabusId)) : parent;
       const source = body.kind ? parent : await tx.get(ref('learning_activities', id));
       const previous = await tx.get(progressRef);
-      if (!course.exists || course.data().status !== 'active' || !canReadSyllabus(course.data(), user) || (module && (!module.exists || module.data().status !== 'active' || module.data().published === false)) || !source.exists || source.data().status !== 'active' || source.data().published === false) fail(404, 'Activity not found.');
+      if (!course.exists || course.data().status !== 'active' || !canReadSyllabus(course.data(), user, course.id) || (module && (!module.exists || module.data().status !== 'active' || module.data().published === false)) || !source.exists || source.data().status !== 'active' || source.data().published === false) fail(404, 'Activity not found.');
       const fresh = source.data();
       if (!body.kind) available(fresh);
       if (!body.kind && fresh.type === 'simulation') {
@@ -447,7 +447,7 @@ export function createCourseActivitiesService({ db, bucket, timestamp, materials
     return db.runTransaction(async tx=>{
       const course=await tx.get(item.parent), module=await tx.get(ref('syllabus_modules',item.data.moduleId));
       const activityDoc=await tx.get(item.doc.ref), missionDoc=await tx.get(item.mission.ref), saved=await tx.get(progress);
-      if(!course.exists || course.data().status!=='active' || !canReadSyllabus(course.data(),user) || !module.exists || module.data().status!=='active' || module.data().published===false || !activityDoc.exists || activityDoc.data().status!=='active' || activityDoc.data().published===false || !missionDoc.exists || missionOwner(missionDoc.data())!==course.data().instructorId)fail(404,'Practical not found.');
+      if(!course.exists || course.data().status!=='active' || !canReadSyllabus(course.data(),user,course.id) || !module.exists || module.data().status!=='active' || module.data().published===false || !activityDoc.exists || activityDoc.data().status!=='active' || activityDoc.data().published===false || !missionDoc.exists || missionOwner(missionDoc.data())!==course.data().instructorId)fail(404,'Practical not found.');
       available(activityDoc.data());const mission=missionDoc.data(),state=saved.data();
       if(!state || !body.lessonRunId || state.lessonRunId!==body.lessonRunId || state.lessonTaskStamp!==taskStamp(mission))fail(409,'This practical changed or another attempt started. Reopen it from the lesson.');
       const definition=lessonScoringDefinition(module.data().objectives || mission.lesson_outcomes,mission);

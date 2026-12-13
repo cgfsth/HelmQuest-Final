@@ -50,12 +50,15 @@ export function loginAdmin(email, password) {
 }
 
 const emailPaths = {
-  forgot: 'forgot-password', resend: 'request-verification', verify: 'verify-email',
-  reset: 'reset-password', 'first-password': 'first-password'
+  forgot: '/auth/forgot-password',
+  resend: '/students/signup/resend-verification',
+  verify: '/auth/verify-email',
+  reset: '/auth/reset-password',
+  'first-password': '/auth/first-password'
 };
 
 export function submitAccountEmailAction(action, data, signal) {
-  return apiFetch(`/auth/${emailPaths[action]}`, {
+  return apiFetch(emailPaths[action], {
     method: 'POST', body: JSON.stringify(data), signal, timeoutMs: loginTimeoutMs
   });
 }
@@ -394,6 +397,14 @@ export async function createStudent(studentData) {
     body: JSON.stringify(studentData),
     timeoutMs: loginTimeoutMs,
   });
+}
+
+export function enrollStudent(enrollment) {
+  return apiFetch('/students/enroll', { method: 'POST', body: JSON.stringify(enrollment), timeoutMs: 20000 });
+}
+
+export function getCourseClassList(syllabusId) {
+  return apiFetch(`/students/enrollments?${new URLSearchParams({ syllabusId })}`, { timeoutMs: 20000 });
 }
 
 /**
