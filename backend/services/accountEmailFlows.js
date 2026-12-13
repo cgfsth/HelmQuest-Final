@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { writeActivity } from './activity.js';
 import { accountLink, EmailDeliveryError, sendAccountEmail } from './accountEmailDelivery.js';
@@ -9,10 +9,14 @@ import {
 
 const MINUTE = 60_000;
 const RESEND_DELAY = MINUTE;
-const VERIFY_LIFETIME = 24 * 60 * MINUTE;
+const VERIFY_LIFETIME = 10 * MINUTE;
+const VERIFY_MAX_ATTEMPTS = 5;
 const RESET_LIFETIME = 30 * MINUTE;
 const TEMPORARY_LIFETIME = 48 * 60 * MINUTE;
 const digest = passwordFingerprint;
+const fallbackVerificationSecret = randomBytes(32);
+const verificationDigest = (salt, code) => createHmac('sha256', process.env.AUTH_SESSION_SECRET || fallbackVerificationSecret)
+  .update(`helmquest-email-code:${salt}:${code}`).digest('hex');
 
 function actionReference(db, role, id, purpose) {
   return db.collection('accountEmailActions').doc(digest(`${role}:${id}:${purpose}`));
@@ -34,37 +38,62 @@ function passwordNotice(db, writer, { role, id, name }, reason) {
   });
 }
 
+async function verifyStudentEmail(db, transaction, profileRef, profile, time) {
+  const instructorId = profile.instructorid || profile.instructorId;
+  const course = profile.enrolledSyllabusId
+    ? (await transaction.get(db.collection('syllabi').doc(profile.enrolledSyllabusId))).data() : null;
+  const enrolled = isEnrollmentCourse(course, instructorId);
+  transaction.update(profileRef, { emailVerifiedAt: new Date(time), ...(enrolled && {
+    status: 'active', approvedBy: instructorId, approvedAt: new Date(time)
+  }) });
+  writeActivity(db, transaction, {
+    actor: { id: profileRef.id, name: profile.name, role: 'student' }, module: 'Enrollment', action: 'Verify email',
+    description: enrolled ? 'Verified the student email and activated the subject enrollment.' : 'Verified the student email.',
+    targetId: profileRef.id, status: enrolled ? 'Approved' : 'Success',
+    notifications: instructorId ? [{ recipient: { role: 'instructor', id: instructorId },
+      title: enrolled ? 'Enrollment completed' : 'New enrollment request',
+      message: enrolled ? `${profile.name || 'A student'} is enrolled in ${course.title}.`
+        : `${profile.name || 'A student'} verified their email. Review the enrollment in Students.` }] : []
+  });
+}
+
 export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Date.now }) {
   async function sendAction(role, accountId, purpose) {
     const profileRef = db.collection(accountCollection(role)).doc(accountId);
     const ref = actionReference(db, role, accountId, purpose);
-    const secret = randomBytes(32).toString('base64url');
-    const fingerprint = digest(secret);
-    const time = now();
     const verification = purpose === 'verify';
-    const token = [role, Buffer.from(accountId).toString('base64url'), secret].join('.');
-    const link = accountLink({ account: purpose, role, token });
+    const secret = randomBytes(32).toString('base64url');
+    const verificationCode = verification ? String(randomInt(1_000_000)).padStart(6, '0') : '';
+    const fingerprint = verification ? verificationDigest(secret, verificationCode) : digest(secret);
+    const time = now();
     const email = await db.runTransaction(async transaction => {
       const [account, previous] = await Promise.all([transaction.get(profileRef), transaction.get(ref)]);
       const profile = account.data();
       if (!profile || !canSendAction(profile, purpose) || previous.data()?.requestedAt > time - RESEND_DELAY) return null;
       transaction.set(ref, {
         digest: fingerprint, email: normalizeAccountEmail(profile.email), requestedAt: time,
-        passwordVersion: verification ? '' : digest(profile.password),
+        ...(verification ? { codeSalt: secret, failedAttempts: 0 } : { passwordVersion: digest(profile.password) }),
         expiresAt: new Date(time + (verification ? VERIFY_LIFETIME : RESET_LIFETIME))
       });
       return normalizeAccountEmail(profile.email);
     });
     if (!email) return false;
     try {
-      await send(email, {
-        subject: verification ? 'Verify your HelmQuest email' : 'Reset your HelmQuest password',
-        button: verification ? 'Verify email' : 'Reset password',
-        message: verification
-          ? 'Verify your email within 24 hours. You can access your subject once your instructor enrolls you. If you did not register, ignore this message.'
-          : 'Use this one-time link within 30 minutes to choose a new password. If you did not request a reset, ignore this message.',
-        link
-      });
+      if (verification) {
+        await send(email, {
+          subject: 'Your HelmQuest verification code',
+          message: 'Enter this code on the HelmQuest verification screen within 10 minutes. If you did not register, ignore this message.',
+          verificationCode
+        });
+      } else {
+        const token = [role, Buffer.from(accountId).toString('base64url'), secret].join('.');
+        await send(email, {
+          subject: 'Reset your HelmQuest password',
+          button: 'Reset password',
+          message: 'Use this one-time link within 30 minutes to choose a new password. If you did not request a reset, ignore this message.',
+          link: accountLink({ account: purpose, role, token })
+        });
+      }
       return true;
     } catch (error) {
       // A failed attempt must not delete a replacement link from another request.
@@ -77,6 +106,28 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
       }
       throw error;
     }
+  }
+
+  async function consumeVerificationCode(accountId, email, code) {
+    const profileRef = db.collection('students').doc(accountId);
+    const ref = actionReference(db, 'student', accountId, 'verify');
+    return db.runTransaction(async transaction => {
+      const [account, saved] = await Promise.all([transaction.get(profileRef), transaction.get(ref)]);
+      const profile = account.data(), record = saved.data();
+      const time = now();
+      if (!profile || !canSendAction(profile, 'verify') || normalizeAccountEmail(profile.email) !== email ||
+          !record?.codeSalt || record.email !== email || accountTime(record.expiresAt) <= time ||
+          record.failedAttempts >= VERIFY_MAX_ATTEMPTS) return false;
+      const expected = Buffer.from(record.digest, 'hex');
+      const actual = Buffer.from(verificationDigest(record.codeSalt, code), 'hex');
+      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+        transaction.update(ref, { failedAttempts: record.failedAttempts + 1 });
+        return false;
+      }
+      await verifyStudentEmail(db, transaction, profileRef, profile, time);
+      transaction.delete(ref);
+      return true;
+    });
   }
 
   async function consumeAction(token, purpose, newPassword) {
@@ -95,25 +146,10 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
       const [account, saved] = await Promise.all([transaction.get(profileRef), transaction.get(ref)]);
       const profile = account.data(), record = saved.data();
       const time = now();
-      if (!profile || !record || !canSendAction(profile, purpose) || record.email !== normalizeAccountEmail(profile.email) ||
+      if (!profile || !record || record.codeSalt || !canSendAction(profile, purpose) || record.email !== normalizeAccountEmail(profile.email) ||
           record.digest !== digest(secret) || accountTime(record.expiresAt) <= time) return false;
       if (purpose === 'verify') {
-        const instructorId = profile.instructorid || profile.instructorId;
-        const course = profile.enrolledSyllabusId
-          ? (await transaction.get(db.collection('syllabi').doc(profile.enrolledSyllabusId))).data() : null;
-        const enrolled = isEnrollmentCourse(course, instructorId);
-        transaction.update(profileRef, { emailVerifiedAt: new Date(time), ...(enrolled && {
-          status: 'active', approvedBy: instructorId, approvedAt: new Date(time)
-        }) });
-        writeActivity(db, transaction, {
-          actor: { id: accountId, name: profile.name, role }, module: 'Enrollment', action: 'Verify email',
-          description: enrolled ? 'Verified the student email and activated the subject enrollment.' : 'Verified the student email.',
-          targetId: accountId, status: enrolled ? 'Approved' : 'Success',
-          notifications: instructorId ? [{ recipient: { role: 'instructor', id: instructorId },
-            title: enrolled ? 'Enrollment completed' : 'New enrollment request',
-            message: enrolled ? `${profile.name || 'A student'} is enrolled in ${course.title}.`
-              : `${profile.name || 'A student'} verified their email. Review the enrollment in Students.` }] : []
-        });
+        await verifyStudentEmail(db, transaction, profileRef, profile, time);
       } else {
         if (record.passwordVersion !== digest(profile.password)) return false;
         transaction.update(profileRef, { password: hash, passwordChangedAt: new Date(time) });
@@ -181,7 +217,7 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
     });
   }
 
-  return { sendAction, consumeAction, sendInstructorInvitation, completeFirstPassword };
+  return { sendAction, consumeAction, consumeVerificationCode, sendInstructorInvitation, completeFirstPassword };
 }
 
 export function emailFailure(error) {

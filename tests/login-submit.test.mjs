@@ -18,6 +18,35 @@ function deferred() {
 }
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 
+test('student registration opens code entry with the registered email after a single signup request', async () => {
+  for (const emailSent of [true, false]) {
+    const response = deferred();
+    const calls = [];
+    const notice = emailSent ? 'Verification code sent' : 'Try Resend code';
+    const dependencies = {
+      authMode: ref('signup'), accountEmailToken: ref(''), authError: ref(''), authSubmitting: ref(false),
+      signupVerificationNotice: ref(''), authForm: ref({ email: '', password: '' }),
+      signupForm: ref({ studentId: ' S-1 ', name: ' Test Student ', email: 'Cadet@DNSC.EDU.PH ', password: 'test-password' }),
+      firebaseApi: { createStudent: data => { calls.push(data); return response.promise; } }
+    };
+    const submit = new Function(...Object.keys(dependencies), `
+      ${actualFunction('switchAuthMode')}
+      ${actualFunction('submitStudentSignup')}
+      return submitStudentSignup;
+    `)(...Object.values(dependencies));
+    const pending = submit();
+    await submit();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { studentId: 'S-1', name: 'Test Student', email: 'cadet@dnsc.edu.ph', password: 'test-password' });
+    response.resolve({ emailSent, message: notice });
+    await pending;
+    assert.equal(dependencies.authMode.value, 'verification-code');
+    assert.equal(dependencies.authForm.value.email, 'cadet@dnsc.edu.ph');
+    assert.equal(dependencies.signupVerificationNotice.value, notice);
+    assert.equal(dependencies.signupForm.value.password, '');
+  }
+});
+
 function login({ role = 'student', api, proceed, FormData } = {}) {
   const calls = [], users = [];
   const dependencies = {

@@ -9,6 +9,7 @@ import { requireAdmin } from '../middleware/requireAdmin.js';
 import { accountLink, EmailDeliveryError, renderAccountEmail } from '../services/accountEmailDelivery.js';
 import { runActivityOpeningNotices } from '../services/activityOpeningNotices.js';
 import { createLearningMaterialsService } from '../services/learningMaterials.js';
+import { passwordFingerprint } from '../services/accountSecurity.js';
 
 import { createActivityStore } from './helpers/activityStore.js';
 
@@ -23,9 +24,13 @@ const { db, records, listeners, whenIdle } = createActivityStore({
     storagePath: 'syllabi/other-navigation/syllabus.pdf' }
 });
 const sentMail = [];
+const rejectedRecipients = new Set();
 jest.unstable_mockModule('../services/accountEmailDelivery.js', () => ({
   accountLink, EmailDeliveryError, renderAccountEmail,
-  sendAccountEmail: async (to, mail) => { sentMail.push({ to, ...mail }); }
+  sendAccountEmail: async (to, mail) => {
+    if (rejectedRecipients.has(to)) throw new EmailDeliveryError('Test mail unavailable.');
+    sentMail.push({ to, ...mail });
+  }
 }));
 jest.unstable_mockModule('../config/firebase-admin.js', () => ({ db }));
 jest.unstable_mockModule('../services/progression.js', () => ({
@@ -101,7 +106,13 @@ test('enrollment sends a live notification, preserves read status, and records a
       status: 'Awaiting email verification' }]);
     const registrationMail = () => sentMail.filter(mail => mail.to === registration.email);
     const [verification] = registrationMail();
-    expect(renderAccountEmail(verification).html).toContain('HelmQuest anchor logo');
+    expect(verification.verificationCode).toMatch(/^\d{6}$/);
+    expect(verification).not.toHaveProperty('link');
+    expect(signup.body).not.toHaveProperty('verificationCode');
+    const rendered = renderAccountEmail(verification);
+    expect(rendered.html).toContain('HelmQuest anchor logo');
+    expect(rendered.html).toContain(verification.verificationCode);
+    expect(rendered.text).toContain('Verification code: ' + verification.verificationCode);
     await api.post('/students/login').send({ email: registration.email, password: registration.password }).expect(403);
     await api.post('/students/signup').send(registration).expect(409);
     await api.post('/auth/request-verification').send({ email: registration.email }).expect(404);
@@ -110,16 +121,33 @@ test('enrollment sends a live notification, preserves read status, and records a
     const resend = '/students/signup/resend-verification';
     const [actionPath, action] = [...records.entries()].find(([key, data]) =>
       key.startsWith('accountEmailActions/') && data.email === registration.email);
-    records.set(actionPath, { ...action, requestedAt: Date.now() - 61_000 });
+    const verify = '/students/signup/verify';
+    const command = { email: registration.email, code: verification.verificationCode };
+    const wrongCode = command.code === '000000' ? '111111' : '000000';
+    await api.post(verify).send({ ...command, email: 'unknown@dnsc.edu.ph' }).expect(400);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await api.post(verify).send({ ...command, code: wrongCode }).expect(400);
+    }
+    expect(records.get(actionPath).failedAttempts).toBe(5);
+    await api.post(verify).send(command).expect(400);
+    await api.post(resend).send({ email: registration.email }).expect(202);
+    expect(registrationMail()).toHaveLength(1);
+    records.set(actionPath, { ...records.get(actionPath), requestedAt: Date.now() - 61_000 });
     await api.post(resend).send({ email: registration.email }).expect(202);
     expect(registrationMail()).toHaveLength(2);
     const replacement = registrationMail()[1];
     const approval = '/students/' + signup.body.studentId + '/approve';
     await api.put(approval).set('Authorization', teacher).expect(409);
     expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/instructor:'))).toHaveLength(0);
-    await api.post('/auth/verify-email').send({ token: emailToken(verification) }).expect(400);
-    await api.post('/auth/verify-email').send({ token: emailToken(replacement) }).expect(200);
-    await api.post('/auth/verify-email').send({ token: emailToken(replacement) }).expect(400);
+    const latest = records.get(actionPath);
+    expect(latest.failedAttempts).toBe(0);
+    records.set(actionPath, { ...latest, expiresAt: new Date(0) });
+    const newCommand = { ...command, code: replacement.verificationCode };
+    await api.post(verify).send(newCommand).expect(400);
+    records.set(actionPath, latest);
+    if (newCommand.code !== command.code) await api.post(verify).send(command).expect(400);
+    const verificationAttempts = await Promise.all([api.post(verify).send(newCommand), api.post(verify).send(newCommand)]);
+    expect(verificationAttempts.map(result => result.status).sort()).toEqual([200, 400]);
     const verifiedResend = await api.post(resend).send({ email: registration.email }).expect(202);
     const unknownResend = await api.post(resend).send({ email: 'unknown@dnsc.edu.ph' }).expect(202);
     expect(unknownResend.body).toEqual(verifiedResend.body);
@@ -167,8 +195,8 @@ test('an instructor can enroll a verified student who registered first, with acc
   const student = { studentId: 'DEMO-002', name: 'Second Cadet', email: 'cadet-two@dnsc.edu.ph', password: 'demonstration-only' };
   const signup = await api.post('/students/signup').send({ ...student, instructorId: 'other' }).expect(201);
   const accountId = signup.body.studentId;
-  const link = emailToken(sentMail.find(mail => mail.to === student.email));
-  await api.post('/auth/verify-email').send({ token: link }).expect(200);
+  const { verificationCode } = sentMail.find(mail => mail.to === student.email);
+  await api.post('/students/signup/verify').send({ email: student.email, code: verificationCode }).expect(200);
   const credentials = { email: student.email, password: student.password };
   const pending = await api.post('/students/login').send(credentials).expect(200);
   expect(pending.body).not.toHaveProperty('sessionToken');
@@ -188,6 +216,37 @@ test('an instructor can enroll a verified student who registered first, with acc
   expect((await materials.list(user)).syllabi.map(course => course.id)).toEqual(['seamanship-demo']);
   await expect(materials.detail(user, 'navigation-demo')).rejects.toThrow('Material not found.');
   expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/student:' + accountId + '/'))).toHaveLength(1);
+});
+
+test('a student can resend a code when delivery failed during registration', async () => {
+  const api = request(app);
+  const email = 'retry-code@dnsc.edu.ph';
+  rejectedRecipients.add(email);
+  try {
+    const signup = await api.post('/students/signup')
+      .send({ studentId: 'RETRY-001', name: 'Retry Cadet', email, password: 'demonstration-only' }).expect(201);
+    expect(signup.body.emailSent).toBe(false);
+    expect(sentMail.some(mail => mail.to === email)).toBe(false);
+  } finally {
+    rejectedRecipients.delete(email);
+  }
+  await api.post('/students/signup/resend-verification').send({ email }).expect(202);
+  const mail = sentMail.find(item => item.to === email);
+  await api.post('/students/signup/verify').send({ email, code: mail.verificationCode }).expect(200);
+});
+
+test('verification links already sent before the code rollout can still be used once', async () => {
+  const api = request(app);
+  const id = 'existing-verification';
+  const email = id + '@dnsc.edu.ph';
+  const secret = Buffer.alloc(32, 29).toString('base64url');
+  records.set('students/' + id, { name: 'Existing Cadet', email, status: 'pending', emailVerifiedAt: null });
+  records.set('accountEmailActions/' + passwordFingerprint('student:' + id + ':verify'), {
+    digest: passwordFingerprint(secret), email, expiresAt: new Date(Date.now() + 60_000)
+  });
+  const token = ['student', Buffer.from(id).toString('base64url'), secret].join('.');
+  await api.post('/auth/verify-email').send({ token }).expect(200);
+  await api.post('/auth/verify-email').send({ token }).expect(400);
 });
 
 test('instructor invitation can only create a restricted first-login credential', async () => {

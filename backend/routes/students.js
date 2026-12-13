@@ -16,8 +16,9 @@ import { isEnrollmentCourse, normalizeStudentId, validSchoolEmail, validStudentI
 const router = express.Router();
 const emailFlows = createAccountEmailFlows({ db });
 const signupLimit = limitAccountAttempts({ limit: 40, windowMs: 15 * 60_000 });
+const verificationLimit = limitAccountAttempts({ limit: 60, windowMs: 15 * 60_000 });
 const loginLimit = limitAccountAttempts({ limit: 150, windowMs: 15 * 60_000 });
-const duplicateEmail = 'This email is already registered. Sign in if you verified it, or use Resend verification email below.';
+const duplicateEmail = 'This email is already registered. Sign in if you verified it, or choose Enter verification code below.';
 const publicStudent = ({ password, ...student }) => student;
 const enrollmentActor = (id, name) => ({ id, name, role: 'student' });
 const awaitingAssignment = student => student.emailVerifiedAt !== undefined && student.status === 'pending' &&
@@ -25,6 +26,7 @@ const awaitingAssignment = student => student.emailVerifiedAt !== undefined && s
 
 // POST /api/v1/students/signup - Student signup with pending status
 router.post('/signup', signupLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
     const { name, password } = req.body || {};
     const studentId = normalizeStudentId(req.body?.studentId);
@@ -100,8 +102,8 @@ router.post('/signup', signupLimit, async (req, res) => {
       console.error('Signup verification email failed:', emailFailure(error));
     }
     res.status(201).json({ studentId: docRef.id, emailSent,
-      message: emailSent ? 'Check your email to verify your account. Your instructor will enroll you in your subject.'
-        : 'Account created. Use Resend verification email below to request your link.' });
+      message: emailSent ? 'We sent a 6-digit verification code to your DNSC email.'
+        : 'Your account was created. Email delivery failed. Use Resend code to try again.' });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ 
@@ -202,8 +204,27 @@ router.post('/signup/resend-verification', signupLimit, async (req, res) => {
     console.error('Signup verification email request failed:', emailFailure(error));
   }
   res.status(202).json({
-    message: 'If verification is still pending, check your inbox or spam folder for the link.'
+    message: 'If verification is still pending, check your inbox or spam folder for the code. Wait a minute between requests.'
   });
+});
+
+router.post('/signup/verify', verificationLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const email = normalizeAccountEmail(req.body?.email);
+  const code = req.body?.code;
+  if (!validSchoolEmail(email) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ message: 'Enter your DNSC email and 6-digit verification code.' });
+  }
+  try {
+    const account = await findAccountByEmail(db, 'student', email);
+    if (!account || !await emailFlows.consumeVerificationCode(account.id, email, code)) {
+      return res.status(400).json({ message: 'This code is invalid, expired, or already used. Check the latest email or request a new code.' });
+    }
+    res.json({ message: 'Email verified. You can sign in once your instructor enrolls you in a subject.' });
+  } catch (error) {
+    console.error('Signup verification failed:', emailFailure(error));
+    res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
+  }
 });
 
 // GET /api/v1/students/pending - Get pending students for specific instructor
@@ -428,7 +449,7 @@ router.post('/login', loginLimit, async (req, res) => {
     }
 
     if (studentData.emailVerifiedAt === null || studentData.firstLoginRequired === true) return res.status(403).json({
-      code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email before signing in. If you need a new link, go to student registration.'
+      code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email before signing in. Choose Enter verification code from student registration.'
     });
 
     // Return student data WITHOUT password

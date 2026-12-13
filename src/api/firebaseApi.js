@@ -52,6 +52,7 @@ export function loginAdmin(email, password) {
 const emailPaths = {
   forgot: '/auth/forgot-password',
   resend: '/students/signup/resend-verification',
+  'verification-code': '/students/signup/verify',
   verify: '/auth/verify-email',
   reset: '/auth/reset-password',
   'first-password': '/auth/first-password'

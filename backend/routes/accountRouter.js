@@ -43,7 +43,7 @@ export function createAccountRouter({ db, now = Date.now, send }) {
     try {
       if (!await emailFlows.consumeAction(token, purpose, newPassword)) {
         const nextStep = purpose === 'verify'
-          ? 'If you still need to verify your email, request a new link from student registration.'
+          ? 'If you still need to verify your email, request a code from student registration.'
           : 'Request a new reset email from the sign-in screen.';
         return res.status(400).json({ message: 'This link is invalid, expired, or already used. ' + nextStep });
       }

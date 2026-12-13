@@ -735,7 +735,7 @@
              : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Verify your email, then wait for instructor approval'
+          {{ authMode === 'signup' ? 'Verify your DNSC email to finish registration'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -843,12 +843,11 @@
             {{ authSubmitting ? 'Creating account…' : 'Create account' }}
           </button>
           <p v-if="authError" class="auth-error">{{ authError }}</p>
-          <p v-if="signupSuccess" class="auth-success" role="status">{{ signupSuccess }}</p>
         </form>
 
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
-          :token="accountEmailToken" :initial-email="authMode === 'resend' ? signupForm.email || authForm.email : authForm.email"
-          @back="switchAuthMode(authMode === 'resend' ? 'signup' : 'signin')" @request-new="switchAuthMode" />
+          :token="accountEmailToken" :initial-email="authMode === 'verification-code' ? signupForm.email || authForm.email : authForm.email"
+          :signup-notice="signupVerificationNotice" @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
 
         <div v-if="authMode === 'signin' || authMode === 'signup'" class="auth-mode-switch">
           <button v-if="authMode === 'signin' && !adminLoginMode" type="button" class="auth-mode-link"
@@ -859,8 +858,8 @@
             </button>
           </template>
           <template v-if="authMode === 'signup'">
-            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('resend')">
-              Resend verification email
+            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('verification-code')">
+              Enter verification code
             </button>
             <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signin')">
               Already have an account? <strong>Sign in</strong>
@@ -5291,11 +5290,11 @@ const authSubmitting = ref(false);
 const authMode = ref('signin');
 const accountEmailToken = ref('');
 const accountEmailTitles = {
-  forgot: 'Forgot Password', resend: 'Resend Verification', verify: 'Verify Email',
+  forgot: 'Forgot Password', 'verification-code': 'Verify Your Email', verify: 'Verify Email',
   reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
 };
 const signupForm = ref({ studentId: '', name: '', email: '', password: '' });
-const signupSuccess = ref(false);
+const signupVerificationNotice = ref('');
 
 // Pending student signups from Firestore
 const pendingStudentsFromFirestore = ref([]);
@@ -10643,7 +10642,7 @@ function signOut() {
   authForm.value = { email: '', password: '' }; // Clear login form
   authMode.value = 'signin'; // Always reset to signin form
   signupForm.value = { studentId: '', name: '', email: '', password: '' }; // Clear signup form
-  signupSuccess.value = false; // Reset signup success state
+  signupVerificationNotice.value = '';
   showPassword.value = false; // Reset password visibility
   showPasswordStudent.value = false; // Reset student password visibility
   adminLoginMode.value = false; // Reset admin login mode
@@ -13160,7 +13159,7 @@ function switchAuthMode(mode) {
   authMode.value = mode;
   if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
-  signupSuccess.value = false;
+  signupVerificationNotice.value = '';
 }
 
 function openAccountEmailLink() {
@@ -13184,7 +13183,6 @@ function openAccountEmailLink() {
 async function submitStudentSignup() {
   if (authSubmitting.value) return;
   authError.value = '';
-  signupSuccess.value = false;
   const { studentId, name, password } = signupForm.value;
   const email = signupForm.value.email.trim().toLowerCase();
   if (!email.endsWith('@dnsc.edu.ph')) {
@@ -13200,7 +13198,8 @@ async function submitStudentSignup() {
     const response = await firebaseApi.createStudent({ studentId: studentId.trim(), name: name.trim(), email, password });
     authForm.value.email = email;
     signupForm.value = { studentId: '', name: '', email: '', password: '' };
-    signupSuccess.value = response.message;
+    switchAuthMode('verification-code');
+    signupVerificationNotice.value = response.message;
   } catch (error) {
     authError.value = error.message || 'Unable to create your student account.';
   } finally {
