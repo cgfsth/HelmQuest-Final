@@ -34,7 +34,9 @@ export function clearSession() {
 
 async function loginWithSession(endpoint, email, password, options = {}) {
   clearSession();
+  const epoch = sessionEpoch;
   const response = await apiFetch(endpoint, { method: 'POST', body: JSON.stringify({ email, password }), timeoutMs: loginTimeoutMs, ...options });
+  if (epoch !== sessionEpoch) throw new DOMException('Session changed.', 'AbortError');
   sessionToken = response.sessionToken || null;
   return response;
 }
@@ -45,6 +47,17 @@ export async function loginDemo(email, password, options = {}) {
 
 export function loginAdmin(email, password) {
   return loginWithSession('/auth/admin-login', email, password);
+}
+
+const emailPaths = {
+  forgot: 'forgot-password', resend: 'request-verification', verify: 'verify-email',
+  reset: 'reset-password', 'first-password': 'first-password'
+};
+
+export function submitAccountEmailAction(action, data, signal) {
+  return apiFetch(`/auth/${emailPaths[action]}`, {
+    method: 'POST', body: JSON.stringify(data), signal, timeoutMs: loginTimeoutMs
+  });
 }
 
 export function sessionHeaders() {
@@ -226,7 +239,9 @@ async function apiFetch(endpoint, options = {}) {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ message: response.statusText }));
-      throw new Error(error.message || `API Error: ${response.status}`);
+      throw Object.assign(new Error(error.message || `API Error: ${response.status}`), {
+        code: error.code, status: response.status
+      });
     }
 
     return await response.json();
@@ -377,6 +392,7 @@ export async function createStudent(studentData) {
   return apiFetch('/students/signup', {
     method: 'POST',
     body: JSON.stringify(studentData),
+    timeoutMs: loginTimeoutMs,
   });
 }
 

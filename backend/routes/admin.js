@@ -3,6 +3,9 @@ import express from 'express';
 import bcrypt from 'bcrypt';
 import { db } from '../config/firebase-admin.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
+import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
+import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail } from '../services/accountSecurity.js';
+import { writeActivity } from '../services/activity.js';
 import {
   loadAdminInstructors,
   loadAdminStats,
@@ -12,6 +15,7 @@ import {
 } from '../services/adminPortal.js';
 
 const router = express.Router();
+const emailFlows = createAccountEmailFlows({ db });
 
 // Apply admin middleware to all routes
 router.use(requireAdmin);
@@ -51,131 +55,71 @@ router.get('/instructors', async (req, res) => {
   }
 });
 
-// POST create new instructor
+// An instructor invitation uses the registered mailbox, then requires a new password before access.
 router.post('/instructors', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-    
-    // Validate required fields
-    if (!name || !email || !password) {
-      return res.status(400).json({
-        error: 'Bad Request',
-        message: 'All fields required: name, email, password'
-      });
-    }
-    
-    // Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      return res.status(400).json({
-        error: 'Bad Request',
-        message: 'Invalid email format'
-      });
-    }
-    
-    // Check if email already exists
-    const existingInstructor = await db.collection('instructor')
-      .where('email', '==', email)
-      .get();
-    
-    if (!existingInstructor.empty) {
-      return res.status(409).json({
-        error: 'Conflict',
-        message: 'Email already registered'
-      });
-    }
-    
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
-    
-    // Create instructor document (matching existing structure)
-    const instructorData = {
-      name,
-      email,
-      password: hashedPassword,
-      role: 'instructor',
-      status: 'active',
-      StudentCount: 0,                    // Match existing field name
-      instructorid: '',                   // Will be updated after doc creation
-      totalsessions: 0,
-      userid: '',                         // Can be set later
-      createdAt: new Date(),
-      updatedAt: new Date()
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = normalizeAccountEmail(req.body?.email);
+    if (!name || !validAccountEmail(email)) return res.status(400).json({ message: 'Enter the instructor name and a valid email.' });
+    if (await findAccountByEmail(db, 'instructor', email)) return res.status(409).json({ message: 'Email already registered.' });
+    const profile = {
+      name, email, role: 'instructor', status: 'active',
+      password: null, emailVerifiedAt: null, firstLoginRequired: true, temporaryPasswordExpiresAt: null,
+      StudentCount: 0, totalsessions: 0, userid: '', createdAt: new Date(), updatedAt: new Date()
     };
-    
-    const docRef = await db.collection('instructor').add(instructorData);
-    
-    // Update instructorid with the actual document ID
-    await docRef.update({
-      instructorid: docRef.id
+    const ref = await createNewAccount(db, 'instructor', email, (transaction, account) => {
+      transaction.set(account, { ...profile, instructorid: account.id });
+      writeActivity(db, transaction, {
+        actor: req.adminUser, module: 'Administration', action: 'Create instructor account',
+        description: 'Created an instructor account awaiting activation.', targetId: account.id, status: 'Pending'
+      });
     });
-    
-    // Return without password
-    res.status(201).json({
-      message: 'Instructor created successfully',
-      instructor: publicInstructor({ id: docRef.id, ...instructorData })
+    if (!ref) return res.status(409).json({ message: 'Email already registered.' });
+    req.activityRecorded = true;
+    let emailSent = false;
+    try {
+      emailSent = await emailFlows.sendInstructorInvitation(ref.id);
+    } catch (error) {
+      console.error('Instructor invitation email failed:', emailFailure(error));
+    }
+    res.status(201).json({ emailSent,
+      message: emailSent ? 'Instructor created and temporary credentials emailed.'
+        : 'Instructor created, but email delivery failed. Use Resend invitation to try again.',
+      instructor: publicInstructor({ ...profile, id: ref.id })
     });
-    
   } catch (error) {
-    console.error('Create instructor error:', error);
-    res.status(500).json({
-      error: 'Server Error',
-      message: error.message
-    });
+    console.error('Create instructor failed:', error.code || error.name);
+    res.status(503).json({ message: 'Could not create the instructor.' });
   }
 });
 
-// PUT update instructor
+router.post('/instructors/:id/resend-invitation', async (req, res) => {
+  try {
+    if (!await emailFlows.sendInstructorInvitation(req.params.id)) {
+      return res.status(409).json({ message: 'This account is not awaiting an invitation, or one was just sent. Wait a minute before retrying.' });
+    }
+    res.json({ message: 'A new temporary password was emailed to the instructor.' });
+  } catch (error) {
+    console.error('Resend instructor invitation failed:', emailFailure(error));
+    res.status(503).json({ message: 'Could not send the invitation. Check the email service and try again.' });
+  }
+});
+
 router.put('/instructors/:id', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-    const instructorRef = db.collection('instructor').doc(req.params.id);
-    const instructorDoc = await instructorRef.get();
-    
-    if (!instructorDoc.exists) {
-      return res.status(404).json({
-        error: 'Not Found',
-        message: 'Instructor not found'
-      });
-    }
-    
-    // Validate email if provided
-    if (email) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(email)) {
-        return res.status(400).json({
-          error: 'Bad Request',
-          message: 'Invalid email format'
-        });
-      }
-    }
-    
-    const updateData = {};
-    if (name) updateData.name = name;
-    if (email) updateData.email = email;
-    
-    // Hash password if provided
-    if (password && password.trim() !== '') {
-      const hashedPassword = await bcrypt.hash(password, 10);
-      updateData.password = hashedPassword;
-    }
-    
-    updateData.updatedAt = new Date();
-    
-    await instructorRef.update(updateData);
-    
-    const updatedDoc = await instructorRef.get();
-    res.json({
-      message: 'Instructor updated successfully',
-      instructor: publicInstructor({ id: updatedDoc.id, ...updatedDoc.data() })
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name) return res.status(400).json({ message: 'Enter the instructor name.' });
+    const ref = db.collection('instructor').doc(req.params.id);
+    const existing = await ref.get();
+    if (!existing.exists) return res.status(404).json({ message: 'Instructor not found.' });
+    const updatedAt = new Date();
+    await ref.update({ name, updatedAt });
+    res.json({ message: 'Instructor updated successfully',
+      instructor: publicInstructor({ ...existing.data(), id: ref.id, name, updatedAt })
     });
-    
   } catch (error) {
-    console.error('Update instructor error:', error);
-    res.status(500).json({
-      error: 'Server Error',
-      message: error.message
-    });
+    console.error('Update instructor failed:', error.code || error.name);
+    res.status(503).json({ message: 'Could not update the instructor.' });
   }
 });
 
@@ -304,6 +248,9 @@ router.put('/students/:id', async (req, res) => {
       });
     }
     
+    if (status === 'active' && studentDoc.data().emailVerifiedAt === null) {
+      return res.status(409).json({ message: 'Wait for the student to verify their email before activating the account.' });
+    }
     const updateData = {};
     if (name) updateData.name = name;
     if (studentId !== undefined) updateData.studentId = studentId; // Allow empty string
@@ -423,6 +370,13 @@ router.patch('/students/bulk-status', async (req, res) => {
         error: 'Bad Request',
         message: 'Invalid status'
       });
+    }
+
+    if (status === 'active') {
+      const targets = await Promise.all(studentIds.map(id => db.collection('students').doc(id).get()));
+      if (targets.some(target => target.data()?.emailVerifiedAt === null)) {
+        return res.status(409).json({ message: 'All selected students must verify their email before activation.' });
+      }
     }
     
     // Update each student

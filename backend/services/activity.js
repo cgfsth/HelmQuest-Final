@@ -11,8 +11,9 @@ export function notificationInbox(db, user) {
 }
 
 // The caller can supply the same transaction or batch as the action being recorded.
-export function writeActivity(db, writer, { actor, action, module, description, targetId = '', status = 'Success', notifications = [] }) {
-  const ref = db.collection('activityLogs').doc();
+export function writeActivity(db, writer, { id, actor, action, module, description, targetId = '', status = 'Success', notifications = [] }) {
+  const collection = db.collection('activityLogs');
+  const ref = id ? collection.doc(id) : collection.doc();
   const timestamp = new Date();
   writer.set(ref, {
     userId: actor.id, userName: actor.name || '', role: actor.role,

@@ -9,19 +9,24 @@ import { issueSession } from '../services/authSession.js';
 import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
 
 import { logActivity, writeActivity } from '../services/activity.js';
+import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
+import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 
 const router = express.Router();
+const emailFlows = createAccountEmailFlows({ db });
+const signupLimit = limitAccountAttempts({ limit: 40, windowMs: 15 * 60_000 });
+const loginLimit = limitAccountAttempts({ limit: 150, windowMs: 15 * 60_000 });
 const publicStudent = ({ password, ...student }) => student;
 const enrollmentActor = (id, name) => ({ id, name, role: 'student' });
 
 // POST /api/v1/students/signup - Student signup with pending status
-router.post('/signup', async (req, res) => {
+router.post('/signup', signupLimit, async (req, res) => {
   try {
-    const { studentId, name, password, instructorId } = req.body;
-    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const { studentId, name, password, instructorId } = req.body || {};
+    const email = normalizeAccountEmail(req.body?.email);
 
     // Validate required fields
-    if (!studentId || !name || !email || !password || !instructorId) {
+    if (![studentId, name, instructorId].every(value => typeof value === 'string' && value.trim()) || !email || !password) {
       return res.status(400).json({ 
         error: 'Bad Request', 
         message: 'All fields are required: studentId, name, email, password, instructorId' 
@@ -29,11 +34,15 @@ router.post('/signup', async (req, res) => {
     }
 
     // Validate email domain must be @dnsc.edu.ph
-    if (!email.endsWith('@dnsc.edu.ph')) {
+    if (!validAccountEmail(email) || !email.endsWith('@dnsc.edu.ph')) {
       return res.status(400).json({ 
         error: 'Bad Request', 
         message: 'Email must be a valid DNSC email address (@dnsc.edu.ph)' 
       });
+    }
+
+    if (!validAccountPassword(password)) {
+      return res.status(400).json({ message: 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.' });
     }
 
     // Check if email already exists
@@ -44,13 +53,13 @@ router.post('/signup', async (req, res) => {
     if (!existingStudent.empty) {
       return res.status(409).json({ 
         error: 'Conflict', 
-        message: 'Email already registered' 
+        message: 'Email already registered. Sign in or request a new verification email.'
       });
     }
 
     const assigned = typeof instructorId === 'string' && !instructorId.includes('/') &&
       await db.collection('instructor').doc(instructorId).get();
-    if (!assigned?.exists || assigned.data().status !== 'active') {
+    if (!assigned?.exists || assigned.data().status !== 'active' || assigned.data().firstLoginRequired === true) {
       return res.status(400).json({ message: 'Choose an active instructor.' });
     }
 
@@ -65,6 +74,7 @@ router.post('/signup', async (req, res) => {
       password: hashedPassword,
       instructorid: instructorId, // Store the assigned instructor ID
       status: 'pending',
+      emailVerifiedAt: null,
       xp: 0,
       completed: 0,
       averageScore: 0,
@@ -77,21 +87,24 @@ router.post('/signup', async (req, res) => {
     };
 
     Object.assign(studentData, studentProgressionFields(studentData, await loadRankSettings()));
-    const docRef = db.collection('students').doc();
-    const batch = db.batch();
-    batch.set(docRef, studentData);
-    writeActivity(db, batch, {
-      actor: enrollmentActor(docRef.id, name), action: 'Register', module: 'Enrollment',
-      description: 'Requested enrollment with an instructor.', targetId: docRef.id, status: 'Pending',
-      notifications: [{ recipient: { role: 'instructor', id: instructorId },
-        title: 'New enrollment request', message: name + ' is waiting for your review in Students.' }]
+    const docRef = await createNewAccount(db, 'student', email, (transaction, ref) => {
+      transaction.set(ref, studentData);
+      writeActivity(db, transaction, {
+        actor: enrollmentActor(ref.id, name), action: 'Register', module: 'Enrollment',
+        description: 'Created a student account awaiting email verification.', targetId: ref.id, status: 'Pending'
+      });
     });
-    await batch.commit();
+    if (!docRef) return res.status(409).json({ message: 'Email already registered. Sign in or request a new verification email.' });
 
-    res.status(201).json({ 
-      message: 'Account created! Wait for instructor approval.', 
-      studentId: docRef.id 
-    });
+    let emailSent = false;
+    try {
+      emailSent = await emailFlows.sendAction('student', docRef.id, 'verify');
+    } catch (error) {
+      console.error('Signup verification email failed:', emailFailure(error));
+    }
+    res.status(201).json({ studentId: docRef.id, emailSent,
+      message: emailSent ? 'Check your email to verify your account. Your instructor can review it after verification.'
+        : 'Account created, but we could not send the verification email. Use Resend verification from the student sign-in screen.' });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ 
@@ -116,7 +129,8 @@ router.get('/pending', async (req, res) => {
     
     const snapshot = await query.get();
     const rankSettings = await loadRankSettings();
-    const students = await Promise.all(snapshot.docs.map(doc => synchronizeStudentProgression(doc.ref, rankSettings)));
+    const students = await Promise.all(snapshot.docs.filter(doc => doc.data().emailVerifiedAt !== null)
+      .map(doc => synchronizeStudentProgression(doc.ref, rankSettings)));
     
     console.log(`GET /students/pending - instructorId: ${instructorId}, count: ${students.length}`);
     
@@ -141,6 +155,7 @@ async function decideEnrollment(req, res, approved) {
       const instructorId = student.instructorid || student.instructorId;
       if (actor.role === 'instructor' && instructorId !== actor.id) return null;
       if (student.status !== 'pending') return false;
+      if (student.emailVerifiedAt === null) return 'unverified';
       const status = approved ? 'active' : 'rejected';
       const update = approved ? { status, approvedBy: actor.id, approvedAt: new Date() } : { status };
       transaction.update(ref, update);
@@ -156,6 +171,7 @@ async function decideEnrollment(req, res, approved) {
     });
     if (result === null) return res.status(404).json({ message: 'Student not found in your class.' });
     if (result === false) return res.status(409).json({ message: 'This enrollment has already been reviewed.' });
+    if (result === 'unverified') return res.status(409).json({ message: 'The student must verify their email before enrollment review.' });
     req.activityRecorded = true;
     res.json({ message: approved ? 'Student approved successfully' : 'Student rejected successfully', student: result });
   } catch (error) {
@@ -207,35 +223,44 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// POST /api/v1/students - Create new student
-router.post('/', async (req, res) => {
+async function requireStudentManager(req, res, next) {
+  const actor = req.missionUser;
+  if (!['instructor', 'admin'].includes(actor.role)) return res.status(403).json({ message: 'Staff access is required.' });
   try {
-    const studentData = { 
-      ...req.body, 
-      status: req.body.status || 'active',
-      createdAt: new Date()
-    };
-    Object.assign(studentData, studentProgressionFields(studentData, await loadRankSettings()));
-    const docRef = await db.collection('students').add(studentData);
-    res.status(201).json({ message: 'Student created', studentId: docRef.id });
-  } catch (error) {
-    res.status(500).json({ error: 'Server Error', message: error.message });
+    const snapshot = await db.collection('students').doc(req.params.id).get();
+    const student = snapshot.data();
+    if (!student || (actor.role === 'instructor' && (student.instructorid || student.instructorId) !== actor.id)) {
+      return res.status(404).json({ message: 'Student not found in your class.' });
+    }
+    req.managedStudent = snapshot;
+    next();
+  } catch {
+    res.status(503).json({ message: 'Unable to verify student access.' });
   }
-});
+}
 
-// PUT /api/v1/students/:id - Update student
-router.put('/:id', async (req, res) => {
+router.put('/:id', requireMissionUser, requireStudentManager, async (req, res) => {
   try {
-    await db.collection('students').doc(req.params.id).update({ ...req.body });
-    await synchronizeStudentProgression(db.collection('students').doc(req.params.id));
+    const student = req.managedStudent.data();
+    const { studentId, name, status, email } = req.body || {};
+    if (email && normalizeAccountEmail(email) !== normalizeAccountEmail(student.email)) {
+      return res.status(400).json({ message: 'The registered email cannot be changed here.' });
+    }
+    if (status && student.emailVerifiedAt === null) return res.status(409).json({ message: 'Wait for the student to verify their email.' });
+    const update = {};
+    if (typeof name === 'string' && name.trim()) update.name = name.trim();
+    if (typeof studentId === 'string' && studentId.trim()) update.studentId = studentId.trim();
+    if (['active', 'inactive', 'pending', 'rejected'].includes(status)) update.status = status;
+    if (Object.keys(update).length) await req.managedStudent.ref.update(update);
+    await synchronizeStudentProgression(req.managedStudent.ref);
     res.json({ message: 'Student updated successfully' });
   } catch (error) {
-    res.status(500).json({ error: 'Server Error', message: error.message });
+    res.status(500).json({ message: 'Could not update the student.' });
   }
 });
 
 // PUT /api/v1/students/:id/scores - Update student mission scores
-router.put('/:id/scores', async (req, res) => {
+router.put('/:id/scores', requireMissionUser, requireStudentTrainingAccess, async (req, res) => {
   try {
     const { averageScore, completed, bestScore } = req.body;
     
@@ -259,7 +284,7 @@ router.put('/:id/scores', async (req, res) => {
 });
 
 // DELETE /api/v1/students/:id - Delete student
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireMissionUser, requireStudentManager, async (req, res) => {
   try {
     await db.collection('students').doc(req.params.id).delete();
     res.json({ message: 'Student deleted successfully' });
@@ -269,11 +294,13 @@ router.delete('/:id', async (req, res) => {
 });
 
 // POST /api/v1/students/login - Student login
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
-    const { email, password } = req.body;
+    const email = normalizeAccountEmail(req.body?.email);
+    const password = req.body?.password;
 
-    if (!email || !password) {
+    if (!validAccountEmail(email) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 512) {
       return res.status(400).json({ 
         error: 'Bad Request', 
         message: 'Email and password are required' 
@@ -282,7 +309,7 @@ router.post('/login', async (req, res) => {
 
     // Find student by email
     const snapshot = await db.collection('students')
-      .where('email', '==', email.toLowerCase())
+      .where('email', '==', email)
       .limit(1)
       .get();
     
@@ -297,7 +324,7 @@ router.post('/login', async (req, res) => {
     const studentData = studentDoc.data();
 
     // Verify password
-    const passwordMatch = await bcrypt.compare(password, studentData.password);
+    const passwordMatch = typeof studentData.password === 'string' && await bcrypt.compare(password, studentData.password);
     
     if (!passwordMatch) {
       return res.status(401).json({ 
@@ -305,6 +332,10 @@ router.post('/login', async (req, res) => {
         message: 'Invalid email or password' 
       });
     }
+
+    if (studentData.emailVerifiedAt === null || studentData.firstLoginRequired === true) return res.status(403).json({
+      code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email before signing in. Use Resend verification if you need a new link.'
+    });
 
     // Return student data WITHOUT password
     const settings = await loadRankSettings();

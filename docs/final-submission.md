@@ -20,7 +20,7 @@ The project runs in a browser, so the web deployment is the executable deliverab
 | --- | --- |
 | Real-time notifications | [Notification inbox](../src/components/NotificationInbox.vue), [stream and read state](../backend/routes/activityRouter.js), and [enrollment events](../backend/routes/students.js). Record the instructor watching a new enrollment appear and the badge change without a refresh. |
 | Activity logs and audit trail | [Activity writer](../backend/services/activity.js), [score events](../backend/services/scorePersistence.js), and [administrator audit view](../src/components/admin/ActivityLog.vue). Record the same enrollment transaction in the audit log and filter for it by role and search term. |
-| Registration email, email password reset, and emailed temporary credentials | Deferred. These are outstanding checklist items and should be reported as such. |
+| Student registration email, student and instructor password reset, and emailed instructor temporary credentials | [Account email implementation and deployment setup](account-email.md). Capture actual received messages and the instructor's required first password change after configuring the live sender. |
 | Role-based documentation | The local submission folder contains the 46-page illustrated manual with **Notifications** and **Activity Logs**. The three evidence screenshots were taken in the actual HelmQuest UI with an isolated sample class. |
 | Complete GitHub source | Use the submitted commit and confirm the reviewer can access the repository and download its Git LFS assets. |
 

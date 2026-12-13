@@ -16,10 +16,12 @@
 import express from 'express';
 import bcrypt from 'bcrypt';
 import { db } from '../config/firebase-admin.js';
-import { issueSession } from '../services/authSession.js';
+import { issueFirstPasswordToken, issueSession } from '../services/authSession.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
 import { createAccountRouter } from './accountRouter.js';
 import { logActivity } from '../services/activity.js';
+import { accountTime, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail, passwordFingerprint,
+  validAccountEmail } from '../services/accountSecurity.js';
 
 const router = express.Router();
 router.use(createAccountRouter({ db }));
@@ -56,198 +58,47 @@ router.post('/admin-login', async (req, res) => {
   }
 });
 
-// ============================================================================
-// INSTRUCTOR LOGIN
-// ============================================================================
+const instructorLoginLimit = limitAccountAttempts({ limit: 120, windowMs: 15 * 60_000 });
 
-/**
- * POST /api/v1/auth/instructor-login
- * 
- * Authenticate instructor against Firestore instructor collection.
- * This endpoint handles authentication for instructors created through
- * the admin panel management system.
- * 
- * Email Pattern Detection:
- * - Expected pattern: @helmquest.edu.ph (Firestore instructors)
- * - Demo accounts (@helmquest.local) are handled by frontend first
- * - Firestore query indexed by email field for performance
- * 
- * Authentication Flow:
- * 1. Validate request parameters (email, password required)
- * 2. Query Firestore instructor collection by email (case-insensitive)
- * 3. Check if instructor document exists
- * 4. Validate instructor status (must be 'active')
- * 5. Compare provided password with bcrypt hash from database
- * 6. Return instructor data (excluding password) on success
- * 
- * Security Measures:
- * - Passwords compared using bcrypt.compare() for timing attack resistance
- * - Password field excluded from all responses
- * - Generic error messages to prevent user enumeration
- * - Status validation prevents inactive account access
- * 
- * Error Handling Strategy:
- * - 400: Missing required fields (email or password)
- * - 401: Authentication failed (invalid email/password, prevents enumeration)
- * - 403: Account inactive (specific status-based rejection)
- * - 500: Server/database errors (generic message, details logged)
- * 
- * Request Body:
- * {
- *   "email": "prof@helmquest.edu.ph",    // Required, case-insensitive
- *   "password": "plaintext_password"     // Required, compared against bcrypt hash
- * }
- * 
- * Success Response (200):
- * {
- *   "success": true,
- *   "instructor": {
- *     "id": "firestore_document_id",     // Firestore document ID
- *     "instructorId": "firestore_document_id", // Duplicate for compatibility
- *     "name": "Professor Name",
- *     "email": "prof@helmquest.edu.ph",
- *     "role": "instructor",              // Always "instructor"
- *     "status": "active",                // "active" | "inactive"
- *     "StudentCount": 5,                 // Number of assigned students
- *     "totalsessions": 12                // Total training sessions conducted
- *   }
- * }
- * 
- * Error Responses:
- * - 400: Missing email or password
- * - 401: Invalid credentials (email not found or wrong password)
- * - 403: Instructor account is inactive
- * - 500: Server/database error
- */
-router.post('/instructor-login', async (req, res) => {
+router.post('/instructor-login', instructorLoginLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
-    const { email, password } = req.body;
-    
-    console.log('\n🔐 INSTRUCTOR LOGIN ATTEMPT:');
-    console.log('   Email:', email);
-    console.log('   Password length:', password ? password.length : 0);
-    
-    // Validate required fields - both email and password must be provided
-    if (!email || !password) {
-      console.log('   ❌ Missing email or password');
-      return res.status(400).json({
-        error: 'Bad Request',
-        message: 'Email and password are required'
+    const email = normalizeAccountEmail(req.body?.email);
+    const password = req.body?.password;
+    if (!validAccountEmail(email) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 512) {
+      return res.status(400).json({ message: 'Enter your instructor email and password.' });
+    }
+    const account = await findAccountByEmail(db, 'instructor', email);
+    const profile = account?.data();
+    if (!profile || (profile.role && profile.role !== 'instructor') || typeof profile.password !== 'string' ||
+        !await bcrypt.compare(password, profile.password)) {
+      return res.status(401).json({ message: 'Invalid instructor email or password.' });
+    }
+    if (profile.status === 'inactive') return res.status(403).json({ message: 'Account disabled. Contact your administrator.' });
+    if (profile.firstLoginRequired === true) {
+      const expiry = accountTime(profile.temporaryPasswordExpiresAt);
+      if (expiry <= Date.now()) return res.status(403).json({
+        code: 'TEMPORARY_PASSWORD_EXPIRED', message: 'Your temporary password expired. Use Forgot password to request a new invitation.'
       });
+      return res.json({ firstPasswordToken: issueFirstPasswordToken(account.id, passwordFingerprint(profile.password), expiry) });
     }
-    
-    // Query Firestore for instructor by email (case-insensitive)
-    // First try exact lowercase match, then try case-insensitive search
-    const normalizedEmail = email.trim().toLowerCase();
-    console.log('   Normalized email:', normalizedEmail);
-    console.log('   Querying Firestore...');
-    
-    let instructorSnapshot = await db.collection('instructor')
-      .where('email', '==', normalizedEmail)
-      .limit(1)
-      .get();
-    
-    // If not found with lowercase, try to find with any case and fix it
-    if (instructorSnapshot.empty) {
-      console.log('   No exact match found, searching all instructors...');
-      const allInstructors = await db.collection('instructor').get();
-      
-      for (const doc of allInstructors.docs) {
-        const data = doc.data();
-        if (data.email && data.email.toLowerCase() === normalizedEmail) {
-          console.log('   Found instructor with different case:', data.email);
-          console.log('   Fixing email case in database...');
-          
-          // Update the email to lowercase
-          await db.collection('instructor').doc(doc.id).update({
-            email: normalizedEmail
-          });
-          
-          console.log('   Email fixed! Re-querying...');
-          
-          // Re-query to get the updated document
-          instructorSnapshot = await db.collection('instructor')
-            .where('email', '==', normalizedEmail)
-            .limit(1)
-            .get();
-          
-          break;
-        }
-      }
+    if (profile.emailVerifiedAt === null) {
+      return res.status(403).json({ message: 'Your instructor account has not been activated. Contact your administrator.' });
     }
-    
-    console.log('   Query result: Found', instructorSnapshot.size, 'instructor(s)');
-    
-    // Check if instructor exists - use generic error to prevent user enumeration
-    if (instructorSnapshot.empty) {
-      console.log('   ❌ No instructor found with this email');
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'Invalid email or password'
-      });
-    }
-    
-    const instructorDoc = instructorSnapshot.docs[0];
-    const instructorData = instructorDoc.data();
-    
-    console.log('   ✓ Instructor found:');
-    console.log('      Name:', instructorData.name);
-    console.log('      Email:', instructorData.email);
-    console.log('      Status:', instructorData.status);
-    console.log('      Has password:', instructorData.password ? 'Yes' : 'No');
-    
-    // Validate instructor status - only active instructors can login
-    // This check happens before password validation for security consistency
-    if (instructorData.status === 'inactive') {
-      console.log('   ❌ Account is inactive');
-      return res.status(403).json({
-        error: 'Forbidden',
-        message: 'Account disabled. Contact system admin.'
-      });
-    }
-    
-    console.log('   Comparing passwords...');
-    // Compare password with bcrypt hash - secure against timing attacks
-    const passwordMatch = await bcrypt.compare(password, instructorData.password);
-    
-    console.log('   Password match:', passwordMatch ? '✓ YES' : '❌ NO');
-    
-    if (!passwordMatch) {
-      console.log('   ❌ Password does not match');
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'Invalid email or password'
-      });
-    }
-    
-    // Authentication successful - return instructor data without password
-    // Use destructuring to exclude password field from response
-    const { password: _, ...instructorWithoutPassword } = instructorData;
-    
-    console.log('   ✅ LOGIN SUCCESSFUL!\n');
-    
     await logActivity(db, {
-      actor: { id: instructorDoc.id, role: 'instructor', name: instructorData.name },
+      actor: { id: account.id, role: 'instructor', name: profile.name },
       module: 'Accounts', action: 'Sign in', description: 'Signed in to HelmQuest.'
     });
     res.json({
       success: true,
-      sessionToken: issueSession(instructorDoc.id, 'instructor'),
-      instructor: {
-        id: instructorDoc.id,                    // Firestore document ID
-        instructorId: instructorDoc.id,          // Compatibility field
-        ...instructorWithoutPassword             // All other instructor data
-      }
+      sessionToken: issueSession(account.id, 'instructor'),
+      instructor: { id: account.id, instructorId: account.id, role: 'instructor', name: profile.name,
+        email: profile.email, status: profile.status || 'active', StudentCount: profile.StudentCount || 0,
+        totalsessions: profile.totalsessions || 0 }
     });
-    
   } catch (error) {
-    // Log detailed error for debugging but return generic message to client
-    console.error('\n❌ Instructor login error:', error);
-    console.error('   Stack:', error.stack);
-    res.status(500).json({
-      error: 'Server Error',
-      message: 'Login failed. Please try again.'
-    });
+    console.error('Instructor login failed:', error.code || error.name);
+    res.status(503).json({ message: 'Instructor sign-in is unavailable. Please try again.' });
   }
 });
 

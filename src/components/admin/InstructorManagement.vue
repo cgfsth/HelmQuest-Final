@@ -60,7 +60,7 @@
               <td data-label="Status">
                 <span :class="['status-badge', `status-${normalizedStatus(instructor.status)}`]">
                   <span class="status-dot" aria-hidden="true"></span>
-                  {{ statusLabel(instructor.status) }}
+                  {{ instructor.status !== 'inactive' && instructor.firstLoginRequired ? 'Awaiting setup' : statusLabel(instructor.status) }}
                 </span>
               </td>
               <td data-label="Assigned Students">
@@ -72,6 +72,10 @@
               <td data-label="Actions">
                 <div class="row-actions">
                   <button type="button" class="action-button" @click="openEditForm(instructor)">Edit</button>
+                  <button v-if="instructor.firstLoginRequired && instructor.status !== 'inactive'" type="button"
+                    class="action-button" :disabled="invitationBusyId === instructor.id" @click="resendInvitation(instructor)">
+                    {{ invitationBusyId === instructor.id ? 'Sending?' : 'Resend invitation' }}
+                  </button>
                   <button
                     type="button"
                     class="action-button"
@@ -137,21 +141,9 @@
             :placeholder="isEditing ? 'Email cannot be changed' : 'name@dnsc.edu.ph'"
           />
         </label>
-        <label>
-          <span>{{ isEditing ? 'New password (optional)' : 'Password' }}</span>
-          <div class="password-field">
-            <input
-              v-model="form.password"
-              :type="showPassword ? 'text' : 'password'"
-              :required="!isEditing"
-              minlength="6"
-              :placeholder="isEditing ? 'Leave blank to keep the password' : 'At least 6 characters'"
-            />
-            <button type="button" @click="showPassword = !showPassword">
-              {{ showPassword ? 'Hide' : 'Show' }}
-            </button>
-          </div>
-        </label>
+        <p v-if="!isEditing" class="confirm-copy">
+          HelmQuest sends the instructor a temporary password by email. They set a new password before entering the dashboard.
+        </p>
 
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
 
@@ -207,10 +199,10 @@ const loadError = ref('');
 const searchQuery = ref('');
 const showModal = ref(false);
 const isEditing = ref(false);
-const form = ref({ id: '', name: '', email: '', password: '' });
+const form = ref({ id: '', name: '', email: '' });
 const formError = ref('');
 const saving = ref(false);
-const showPassword = ref(false);
+const invitationBusyId = ref('');
 const statusBusyId = ref('');
 const showDeleteConfirm = ref(false);
 const deleteTarget = ref(null);
@@ -292,17 +284,15 @@ function statusLabel(status) {
 
 function openAddForm() {
   isEditing.value = false;
-  form.value = { id: '', name: '', email: '', password: '' };
+  form.value = { id: '', name: '', email: '' };
   formError.value = '';
-  showPassword.value = false;
   showModal.value = true;
 }
 
 function openEditForm(instructor) {
   isEditing.value = true;
-  form.value = { id: instructor.id, name: instructor.name || '', email: instructor.email || '', password: '' };
+  form.value = { id: instructor.id, name: instructor.name || '', email: instructor.email || '' };
   formError.value = '';
-  showPassword.value = false;
   showModal.value = true;
 }
 
@@ -319,8 +309,7 @@ async function saveInstructor() {
     const editing = isEditing.value;
     const body = {
       name: form.value.name,
-      email: form.value.email,
-      ...(form.value.password.trim() ? { password: form.value.password } : {})
+      ...(editing ? {} : { email: form.value.email })
     };
     const response = await fetchWithTimeout(
       editing ? `${API_BASE}/instructors/${encodeURIComponent(form.value.id)}` : `${API_BASE}/instructors`,
@@ -328,12 +317,28 @@ async function saveInstructor() {
     );
     const data = await responseData(response, 'The instructor account could not be saved.');
     showModal.value = false;
-    showToast(data.message || (editing ? 'Instructor updated.' : 'Instructor created.'));
+    showToast(data.message || (editing ? 'Instructor updated.' : 'Instructor created.'), data.emailSent === false ? 'error' : 'success');
     await loadInstructors();
   } catch (error) {
     formError.value = error.message || 'The instructor account could not be saved.';
   } finally {
     saving.value = false;
+  }
+}
+
+async function resendInvitation(instructor) {
+  if (invitationBusyId.value) return;
+  invitationBusyId.value = instructor.id;
+  try {
+    const response = await fetchWithTimeout(`${API_BASE}/instructors/${encodeURIComponent(instructor.id)}/resend-invitation`, {
+      method: 'POST', headers: adminHeaders()
+    });
+    const data = await responseData(response, 'The invitation could not be emailed.');
+    showToast(data.message);
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    invitationBusyId.value = '';
   }
 }
 
@@ -422,7 +427,7 @@ onBeforeUnmount(() => {
 .panel-eyebrow { margin: 0; color: #40c7ff; font-size: .68rem; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
 .panel-eyebrow-danger { color: #fb7185; }
 .header-actions, .modal-actions, .row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.button, .action-button, .inline-message button, .close-button, .password-field button {
+.button, .action-button, .inline-message button, .close-button {
   border-radius: 7px; border: 1px solid rgba(71, 154, 205, .65); cursor: pointer; font: inherit;
 }
 .button { min-height: 36px; padding: 8px 14px; color: #eaf7ff; font-size: .8rem; font-weight: 750; }
@@ -480,9 +485,6 @@ onBeforeUnmount(() => {
 .close-button { width: 32px; height: 32px; color: #b5c9dc; background: #112b46; border-color: #2a516f; font-size: 1.2rem; }
 .account-form { display: grid; gap: 15px; margin-top: 18px; }
 .account-form > label { display: grid; gap: 6px; color: #a8bdd4; font-size: .74rem; }
-.password-field { position: relative; }
-.password-field input { padding-right: 58px; }
-.password-field button { position: absolute; top: 5px; right: 5px; height: 30px; padding: 0 8px; color: #8edfff; background: #102c48; border-color: #28587b; font-size: .68rem; }
 .form-error { margin: 0; padding: 10px 12px; color: #ffabb8; background: rgba(119, 24, 42, .3); border: 1px solid rgba(244, 83, 107, .45); border-radius: 8px; font-size: .78rem; }
 .modal-actions { justify-content: flex-end; margin-top: 18px; }
 .confirm-copy { color: #afc0d2; line-height: 1.55; }

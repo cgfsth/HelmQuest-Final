@@ -66,6 +66,7 @@ export function publicInstructor(instructor = {}) {
     email: instructor.email || '',
     role: instructor.role || 'instructor',
     status: instructor.status || 'active',
+    ...(instructor.firstLoginRequired === true ? { firstLoginRequired: true } : {}),
     createdAt: isoDate(instructor.createdAt),
     updatedAt: isoDate(instructor.updatedAt)
   };

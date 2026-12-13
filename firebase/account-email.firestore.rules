@@ -1,0 +1,7 @@
+// Merge inside /databases/{database}/documents. Exclude this collection from any broader client allow.
+match /accountEmailActions/{document=**} {
+  allow read, write: if false;
+}
+match /accountEmailReservations/{document=**} {
+  allow read, write: if false;
+}

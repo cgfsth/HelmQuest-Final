@@ -9,8 +9,10 @@ const record = doc => ({ ...doc.data(), id: doc.id, timestamp: dateValue(doc.dat
 
 export function createActivityRouter({ db, authenticate, authorizeAdmin }) {
   const router = express.Router();
+  const requireInbox = (req, res, next) => ['student', 'instructor'].includes(req.missionUser.role)
+    ? next() : res.status(403).json({ message: 'Notifications are available to students and instructors.' });
 
-  router.get('/notifications/stream', authenticate, (req, res) => {
+  router.get('/notifications/stream', authenticate, requireInbox, (req, res) => {
     const session = verifySession(req.headers.authorization?.replace(/^Bearer\s+/i, ''));
     if (!session) return res.sendStatus(401);
     const inbox = notificationInbox(db, req.missionUser);
@@ -48,7 +50,7 @@ export function createActivityRouter({ db, authenticate, authorizeAdmin }) {
     req.socket.once('close', cleanup);
   });
 
-  router.patch('/notifications/:id', authenticate, async (req, res) => {
+  router.patch('/notifications/:id', authenticate, requireInbox, async (req, res) => {
     if (typeof req.body?.read !== 'boolean' || !/^[A-Za-z0-9]{20}$/.test(req.params.id)) {
       return res.status(400).json({ message: 'Choose a valid notification and read status.' });
     }

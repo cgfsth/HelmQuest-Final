@@ -6,3 +6,6 @@ match /activityLogs/{document=**} {
 match /notificationInboxes/{document=**} {
   allow read, write: if false;
 }
+match /activityOpeningRuns/{document=**} {
+  allow read, write: if false;
+}

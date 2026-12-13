@@ -730,12 +730,12 @@
         </div>
         <h1 class="auth-brand">
           {{ authMode === 'signup' ? 'Student Sign Up'
-             : adminLoginMode ? 'Admin Portal'
+             : accountEmailTitles[authMode] || (adminLoginMode ? 'Admin Portal'
              : instructorLoginMode ? 'Instructor Console'
-             : 'Student Terminal' }}
+             : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Create your account — awaits instructor approval'
+          {{ authMode === 'signup' ? 'Verify your email, then wait for instructor approval'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -743,7 +743,7 @@
         <form v-if="authMode === 'signin'" class="auth-form" :aria-busy="authSubmitting"
           @submit.prevent="mockAuthenticate" @keydown.enter="submitLoginOnEnter">
           <label class="auth-field">
-            <span>{{ (instructorLoginMode || adminLoginMode) ? 'ADMIN EMAIL ADDRESS' : 'EMAIL ADDRESS' }}</span>
+            <span>{{ adminLoginMode ? 'ADMIN EMAIL ADDRESS' : 'EMAIL ADDRESS' }}</span>
             <div class="input-wrapper">
               <span class="input-icon">📧</span>
               <input 
@@ -754,7 +754,7 @@
                 required
                 :disabled="authSubmitting"
                 v-model="authForm.email" 
-                :placeholder="(instructorLoginMode || adminLoginMode) ? 'email@Dnsc.edu.ph' : 'student.dnsc.edu.ph'"
+                placeholder="name@dnsc.edu.ph"
               />
             </div>
           </label>
@@ -793,7 +793,7 @@
         </form>
 
         <!-- SIGN UP FORM (students only) -->
-        <form v-else class="auth-form" @submit.prevent="submitStudentSignup">
+        <form v-else-if="authMode === 'signup'" class="auth-form" @submit.prevent="submitStudentSignup">
           <label class="auth-field">
             <span>STUDENT ID</span>
             <div class="input-wrapper">
@@ -838,7 +838,8 @@
                 :type="showPassword ? 'text' : 'password'"
                 autocomplete="new-password"
                 v-model="signupForm.password"
-                minlength="4"
+                minlength="8"
+                maxlength="72"
                 required
               />
               <button
@@ -852,25 +853,33 @@
               </button>
             </div>
           </label>
-          <button type="submit" class="auth-signin-btn">CREATE ACCOUNT</button>
+          <button type="submit" class="auth-signin-btn" :disabled="authSubmitting">
+            {{ authSubmitting ? 'Creating account…' : 'Create account' }}
+          </button>
           <p v-if="authError" class="auth-error">{{ authError }}</p>
-          <p v-if="signupSuccess" class="auth-success">
-            ✅ Account created. Waiting for instructor approval before you can sign in.
-          </p>
+          <p v-if="signupSuccess" class="auth-success" role="status">{{ signupSuccess }}</p>
         </form>
 
-        <div class="auth-mode-switch">
-          <button v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode" type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signup')">
-            No account? <strong>Sign up as student</strong>
-          </button>
+        <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
+          :token="accountEmailToken" :initial-email="authForm.email"
+          @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
+
+        <div v-if="authMode === 'signin' || authMode === 'signup'" class="auth-mode-switch">
+          <button v-if="authMode === 'signin' && !adminLoginMode" type="button" class="auth-mode-link"
+            :disabled="authSubmitting" @click="switchAuthMode('forgot')">Forgot password?</button>
+          <template v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode">
+            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('resend')">
+              Resend verification email
+            </button>
+            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signup')">
+              No account? <strong>Sign up as student</strong>
+            </button>
+          </template>
           <button v-if="authMode === 'signup'" type="button" class="auth-mode-link" @click="switchAuthMode('signin')">
             Already have an account? <strong>Sign in</strong>
           </button>
         </div>
 
-        <p v-if="authMode === 'signin' && !adminLoginMode && !instructorLoginMode" class="auth-demo-hint">
-          CREDENTIALS: instructor@helmquest.edu.ph / password
-        </p>
         <button type="button" class="auth-guest-link" :disabled="authSubmitting" @click="goToScreen('landing')">
           ← RETURN TO SHORE
         </button>
@@ -3161,8 +3170,9 @@
     </transition>
 
     <NotificationInbox
-      v-if="isAuthenticated && currentUser && !isStudentPending"
-      v-show="activeScreen === 'dashboard'"
+      v-if="isAuthenticated && currentUser && !isStudentPending && (userRole === 'student' || userRole === 'instructor')"
+      v-show="activeScreen === 'dashboard' || activeScreen === 'simulation'"
+      :compact="activeScreen === 'simulation'"
       :key="`${userRole}:${currentUser.id}`"
     />
 
@@ -3478,6 +3488,7 @@ import { loadHarborDocks, disposeHarborDockGroup, resolveDockCollision, getActiv
 import { setHarborPoleLightsVisible } from './helpers/harborPoleLights.js';
 import * as firebaseApi from './api/firebaseApi.js';
 import NotificationInbox from './components/NotificationInbox.vue';
+import AuthEmailFlow from './components/AuthEmailFlow.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
 import { uniqueTrainingRecords, trainingRecordDate } from '../shared/trainingRecords.js';
 import { canViewMission, canManageMission, missionOwner } from '../shared/missionAccess.js';
@@ -5287,7 +5298,12 @@ const showPassword = ref(false);
 const showPasswordStudent = ref(false);
 const authError = ref('');
 const authSubmitting = ref(false);
-const authMode = ref('signin'); // 'signin' | 'signup'
+const authMode = ref('signin');
+const accountEmailToken = ref('');
+const accountEmailTitles = {
+  forgot: 'Forgot Password', resend: 'Resend Verification', verify: 'Verify Email',
+  reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
+};
 const signupForm = ref({ studentId: '', name: '', email: '', password: '', instructorId: '' });
 const signupSuccess = ref(false);
 
@@ -5641,7 +5657,7 @@ async function calculateAndUpdateMissionScores(studentId) {
     // Update Firestore student document with computed averages
     const updateResponse = await fetch(`${API_BASE_URL}/students/${studentId}/scores`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...firebaseApi.sessionHeaders() },
       body: JSON.stringify({
         averageScore,
         completed,
@@ -13156,6 +13172,7 @@ const WELCOME_ACHIEVEMENT_KEY = 'helmquest-welcome-achievement';
  */
 function switchAuthMode(mode) {
   authMode.value = mode;
+  if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
   signupSuccess.value = false;
   
@@ -13163,6 +13180,20 @@ function switchAuthMode(mode) {
   if (mode === 'signup') {
     loadAvailableInstructors();
   }
+}
+
+function openAccountEmailLink() {
+  const link = new URLSearchParams(window.location.hash.slice(1));
+  const mode = link.get('account');
+  const role = link.get('role');
+  if (!['student', 'instructor'].includes(role) || !['verify', 'reset', 'sign-in'].includes(mode) ||
+      (mode === 'verify' && role !== 'student')) return;
+  window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  adminLoginMode.value = false;
+  instructorLoginMode.value = role === 'instructor';
+  accountEmailToken.value = link.get('token') || '';
+  switchAuthMode(mode === 'sign-in' ? 'signin' : mode);
+  goToScreen('auth');
 }
 
 /**
@@ -13197,7 +13228,7 @@ function loadAvailableInstructors() {
       
       // Filter only active instructors for student assignment
       const activeInstructors = response.instructors.filter(instructor => 
-        instructor.status === 'active'
+        instructor.status === 'active' && !instructor.firstLoginRequired
       );
       
       availableInstructors.value = activeInstructors;
@@ -13212,50 +13243,30 @@ function loadAvailableInstructors() {
  * Handle student self-signup. Records a pending account that awaits
  * instructor approval before it can sign in.
  */
-function submitStudentSignup() {
+async function submitStudentSignup() {
+  if (authSubmitting.value) return;
   authError.value = '';
   signupSuccess.value = false;
-
-  const studentId = signupForm.value.studentId?.trim();
-  const name = signupForm.value.name?.trim();
-  const email = signupForm.value.email?.trim().toLowerCase();
-  const password = signupForm.value.password ?? '';
-  const instructorId = signupForm.value.instructorId?.trim();
-
-  if (!studentId || !name || !email || !password || !instructorId) {
-    authError.value = 'All fields are required.';
-    return;
-  }
-  
-  // Validate email domain must be @dnsc.edu.ph
+  const { studentId, name, password, instructorId } = signupForm.value;
+  const email = signupForm.value.email.trim().toLowerCase();
   if (!email.endsWith('@dnsc.edu.ph')) {
-    authError.value = 'Email must be a valid DNSC email address (@dnsc.edu.ph)';
+    authError.value = 'Use your DNSC email address (@dnsc.edu.ph).';
     return;
   }
-  
-  if (password.length < 4) {
-    authError.value = 'Password must be at least 4 characters.';
+  if (password.length < 8 || new TextEncoder().encode(password).length > 72) {
+    authError.value = 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.';
     return;
   }
-
-  // Call Firestore API to create student account
-  if (window.firebaseApi) {
-    window.firebaseApi.createStudent({
-      studentId,
-      name,
-      email,
-      password,
-      instructorId
-    }).then(response => {
-      signupSuccess.value = true;
-      signupForm.value = { studentId: '', name: '', email: '', password: '', instructorId: '' };
-      // Student account successfully created
-    }).catch(error => {
-      console.error('❌ Signup error:', error);
-      authError.value = error.message || 'Failed to create account. Please try again.';
-    });
-  } else {
-    authError.value = 'Backend API not available. Please try again later.';
+  authSubmitting.value = true;
+  try {
+    const response = await firebaseApi.createStudent({ studentId: studentId.trim(), name: name.trim(), email, password, instructorId });
+    authForm.value.email = email;
+    signupForm.value = { studentId: '', name: '', email: '', password: '', instructorId: '' };
+    signupSuccess.value = response.message;
+  } catch (error) {
+    authError.value = error.message || 'Unable to create your student account.';
+  } finally {
+    authSubmitting.value = false;
   }
 }
 
@@ -13361,6 +13372,14 @@ async function mockAuthenticate(event) {
         (instructorLoginMode.value || email.endsWith('@helmquest.edu.ph'))) {
       try {
         const response = await window.firebaseApi.loginInstructor(email, password);
+        if (response.firstPasswordToken) {
+          authForm.value.password = '';
+          showPassword.value = false;
+          instructorLoginMode.value = true;
+          accountEmailToken.value = response.firstPasswordToken;
+          switchAuthMode('first-password');
+          return;
+        }
         const instructorData = response.instructor;
         if (instructorData.status === 'inactive') {
           authError.value = 'Account disabled. Contact system admin.';
@@ -13384,7 +13403,7 @@ async function mockAuthenticate(event) {
             ? 'Unable to connect. Please try again.'
             : error?.message?.includes('Failed to fetch')
             ? 'Login service is unavailable. Please start the backend server and try again.'
-            : 'Invalid instructor credentials.';
+            : error?.message || 'Invalid instructor credentials.';
         }
       }
       return;
@@ -13447,7 +13466,7 @@ async function tryStudentAuthenticationFallback(email, password) {
       ? 'Unable to connect. Please try again.'
       : error?.message?.includes('Failed to fetch')
       ? 'Login service is unavailable. Please start the backend server and try again.'
-      : 'Invalid email or password.';
+      : error?.message || 'Invalid email or password.';
   }
 }
 
@@ -16803,6 +16822,7 @@ async function cleanupAndSyncQuizzes() {
 }
 
 onMounted(() => {
+  openAccountEmailLink();
   applySavedLevelCreator();
   
   // Make performance manager globally accessible for debugging
@@ -22015,6 +22035,10 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 
 /* Auth signup */
 .auth-mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 6px;
   margin-top: 16px;
   text-align: center;
 }

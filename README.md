@@ -50,6 +50,7 @@ The frontend uses Vue, Vite, Three.js and PDF.js. The backend uses Express, Fire
 - [Firestore schema](docs/helmquest-schema.dbml) and [data flow](docs/data-flow.md)
 - [Syllabus, materials and course deployment](docs/lms-course-interface.md)
 - [Audit log and notifications](docs/activity-and-notifications.md)
+- [Student and instructor email setup](docs/account-email.md)
 - [Final submission evidence and recording plan](docs/final-submission.md)
 
 Use DNSC student email addresses to register real student test profiles. Create or assign an evaluation instructor, approve the student from that instructor's class, and publish a syllabus with at least one complete lesson, practical mission, and quiz. Use designated evaluation accounts and sample records for all three roles.

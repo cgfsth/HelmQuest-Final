@@ -2,6 +2,7 @@ import { db } from '../config/firebase-admin.js';
 import { verifySession } from '../services/authSession.js';
 import { canViewMission, canManageMission } from '../../shared/missionAccess.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
+import { allowedAccountLogin } from '../services/accountSecurity.js';
 
 export async function requireMissionUser(req, res, next) {
   const session = verifySession(req.headers.authorization?.replace(/^Bearer\s+/i, ''));
@@ -11,7 +12,7 @@ export async function requireMissionUser(req, res, next) {
     const doc = await db.collection(collection).doc(session.id).get();
     const demo = Object.values(DEMO_USERS).find(user => user.id === session.id && user.role === session.role);
     const profile = doc.exists ? doc.data() : demo;
-    if (!profile || (profile.status && profile.status !== 'active') ||
+    if (!profile || !allowedAccountLogin(profile) || (profile.status && profile.status !== 'active') ||
         (session.role === 'admin' && !demo && profile.role !== 'admin')) {
       return res.status(403).json({ error: 'Forbidden', message: 'This account cannot access missions.' });
     }

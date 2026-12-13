@@ -4,13 +4,13 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const sessionSecret = process.env.AUTH_SESSION_SECRET || randomBytes(32).toString('hex');
 const sign = payload => createHmac('sha256', sessionSecret).update(payload).digest('base64url');
 
-export function issueSession(id, role) {
-  const payload = Buffer.from(JSON.stringify({ id, role, expiresAt: Date.now() + 12 * 60 * 60 * 1000 })).toString('base64url');
+function issueToken(data) {
+  const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
   return `${payload}.${sign(payload)}`;
 }
 
-export function verifySession(token) {
-  if (typeof token !== 'string') return null;
+function verifyToken(token) {
+  if (typeof token !== 'string' || token.length > 2000) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, signature] = parts;
@@ -19,8 +19,28 @@ export function verifySession(token) {
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return session.id && ['instructor', 'student', 'admin'].includes(session.role) && session.expiresAt > Date.now() ? session : null;
+    return typeof session.id === 'string' && session.id && ['instructor', 'student', 'admin'].includes(session.role) &&
+      session.expiresAt > Date.now() ? session : null;
   } catch {
     return null;
   }
+}
+
+export function issueSession(id, role) {
+  return issueToken({ id, role, expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+}
+
+export function verifySession(token) {
+  const session = verifyToken(token);
+  return session && !session.purpose ? session : null;
+}
+
+export function issueFirstPasswordToken(id, passwordVersion, credentialExpiry) {
+  return issueToken({ id, role: 'instructor', purpose: 'first-password', passwordVersion,
+    expiresAt: Math.min(Date.now() + 15 * 60 * 1000, credentialExpiry) });
+}
+
+export function verifyFirstPasswordToken(token) {
+  const session = verifyToken(token);
+  return session?.role === 'instructor' && session.purpose === 'first-password' ? session : null;
 }

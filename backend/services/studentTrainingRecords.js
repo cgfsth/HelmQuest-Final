@@ -95,7 +95,7 @@ export async function loadInstructorStudentManagement(db, instructorId) {
     db.collection('students').where('instructorId', '==', instructorId).get(), catalog(db), loadRankSettings()
   ]);
   const students = [...new Map([...records(canonical), ...records(legacy)].map(student => [student.id, student])).values()]
-    .filter(student => owner(student) === instructorId);
+    .filter(student => owner(student) === instructorId && student.emailVerifiedAt !== null);
   const batches = [];
   for (let index = 0; index < students.length; index += 10) {
     const ids = students.slice(index, index + 10).map(student => student.id);

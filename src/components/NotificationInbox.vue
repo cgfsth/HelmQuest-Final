@@ -1,5 +1,6 @@
 <template>
-  <aside class="notification-inbox" aria-label="Application notifications" @keydown.esc="close">
+  <aside class="notification-inbox" :class="{ 'notification-compact': compact }"
+    aria-label="Application notifications" @keydown.esc.stop="close">
     <section v-if="open" id="notification-panel" class="notification-panel">
       <header><h2>Notifications</h2><button type="button" @click="close">Close</button></header>
       <p v-if="connection" role="status">{{ connection }}</p>
@@ -15,9 +16,10 @@
         </li>
       </ul>
     </section>
-    <button ref="trigger" type="button" class="notification-trigger" aria-controls="notification-panel" :aria-expanded="open" @click="open = !open">
+    <button ref="trigger" type="button" class="notification-trigger" aria-label="Notifications"
+      aria-controls="notification-panel" :aria-expanded="open" @click="open = !open">
       <Bell :size="18" aria-hidden="true" />
-      <span>Notifications</span>
+      <span v-if="!compact">Notifications</span>
       <span v-if="unread" class="badge" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span>
       <span class="visually-hidden" aria-live="polite">{{ unread }} unread</span>
     </button>
@@ -30,6 +32,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { Bell } from '@lucide/vue';
 import { setNotificationRead, streamNotifications } from '../api/firebaseApi.js';
 
+defineProps({ compact: Boolean });
 const items = ref([]);
 const unread = ref(0);
 const open = ref(false);
@@ -109,6 +112,10 @@ button:disabled { opacity: .6; cursor: wait; }
 .notification-panel, .notification-arrival { background: #081f33; border: 1px solid #376785; border-radius: 12px; padding: 14px; width: min(350px, calc(100vw - 40px)); }
 .notification-panel { margin-bottom: 10px; max-height: min(65vh, 480px); overflow-y: auto; }
 .notification-arrival { position: absolute; bottom: calc(100% + 8px); right: 0; }
+.notification-compact { top: max(62px, env(safe-area-inset-top)); bottom: auto; display: flex; flex-direction: column; }
+.notification-compact .notification-trigger { order: -1; margin-bottom: 8px; }
+.notification-compact .notification-panel { max-height: min(48vh, 360px); }
+.notification-compact .notification-arrival { top: calc(100% + 2px); bottom: auto; }
 header, li > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 h2 { margin: 0; font-size: 1.05rem; }
 ul { list-style: none; padding: 0; margin-bottom: 0; }
