@@ -735,7 +735,7 @@
              : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Verify your email to finish registration'
+          {{ authMode === 'signup' ? 'Verify your DNSC email to finish registration'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -812,7 +812,7 @@
             <span>EMAIL ADDRESS</span>
             <div class="input-wrapper">
               <span class="input-icon">📧</span>
-              <input class="auth-input" type="email" autocomplete="username" v-model="signupForm.email" placeholder="you@example.com" required />
+              <input class="auth-input" type="email" autocomplete="username" v-model="signupForm.email" placeholder="name@dnsc.edu.ph" required />
             </div>
           </label>
           <label class="auth-field">
@@ -845,9 +845,12 @@
           <p v-if="authError" class="auth-error">{{ authError }}</p>
         </form>
 
+        <StudentEmailVerification v-else-if="authMode === 'student-verification' && studentFirebaseSession"
+          :key="studentFirebaseSession.user.uid" :uid="studentFirebaseSession.user.uid" :email="studentFirebaseSession.user.email"
+          :send-on-open="studentFirebaseSession.sendOnOpen" :send-email="sendStudentVerification"
+          :check-verification="checkStudentVerification" @back="switchAuthMode('signin')" />
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
-          :token="accountEmailToken" :initial-email="authMode === 'verification-code' ? signupForm.email || authForm.email : authForm.email"
-          :signup-notice="signupVerificationNotice" @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
+          :token="accountEmailToken" :initial-email="authForm.email" @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
 
         <div v-if="authMode === 'signin' || authMode === 'signup'" class="auth-mode-switch">
           <button v-if="authMode === 'signin' && !adminLoginMode" type="button" class="auth-mode-link"
@@ -858,16 +861,13 @@
             </button>
           </template>
           <template v-if="authMode === 'signup'">
-            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('verification-code')">
-              Enter verification code
-            </button>
             <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signin')">
               Already have an account? <strong>Sign in</strong>
             </button>
           </template>
         </div>
 
-        <button type="button" class="auth-guest-link" :disabled="authSubmitting" @click="goToScreen('landing')">
+        <button type="button" class="auth-guest-link" :disabled="authSubmitting" @click="leaveAuthScreen">
           ← RETURN TO SHORE
         </button>
       </div>
@@ -3399,7 +3399,7 @@
 </template>
 
 <script setup>
-import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
+import { ref, shallowRef, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
 import { BookOpen, LibraryBig, Settings } from '@lucide/vue';
 const LearningMaterials = defineAsyncComponent(() => import('./components/materials/LearningMaterials.vue'));
 const StudentSettings = defineAsyncComponent(() => import('./components/StudentSettings.vue'));
@@ -3477,6 +3477,7 @@ import { setHarborPoleLightsVisible } from './helpers/harborPoleLights.js';
 import * as firebaseApi from './api/firebaseApi.js';
 import NotificationInbox from './components/NotificationInbox.vue';
 import AuthEmailFlow from './components/AuthEmailFlow.vue';
+import StudentEmailVerification from './components/StudentEmailVerification.vue';
 import InstructorEnrollment from './components/InstructorEnrollment.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
 import { uniqueTrainingRecords, trainingRecordDate } from '../shared/trainingRecords.js';
@@ -5290,11 +5291,11 @@ const authSubmitting = ref(false);
 const authMode = ref('signin');
 const accountEmailToken = ref('');
 const accountEmailTitles = {
-  forgot: 'Forgot Password', 'verification-code': 'Verify Your Email', verify: 'Verify Email',
+  forgot: 'Forgot Password', 'student-verification': 'Verify Your Email',
   reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
 };
 const signupForm = ref({ studentId: '', name: '', email: '', password: '' });
-const signupVerificationNotice = ref('');
+const studentFirebaseSession = shallowRef(null);
 
 // Pending student signups from Firestore
 const pendingStudentsFromFirestore = ref([]);
@@ -10631,6 +10632,7 @@ function trainingDifficultyClass(difficulty) {
 function signOut() {
   firebaseApi.recordLogout();
   firebaseApi.clearSession();
+  clearStudentFirebaseSession();
   ++missionCatalogRequest;
   trainingModules.value = [];
   missionCatalogLoading.value = false; missionCatalogError.value = '';
@@ -10642,7 +10644,6 @@ function signOut() {
   authForm.value = { email: '', password: '' }; // Clear login form
   authMode.value = 'signin'; // Always reset to signin form
   signupForm.value = { studentId: '', name: '', email: '', password: '' }; // Clear signup form
-  signupVerificationNotice.value = '';
   showPassword.value = false; // Reset password visibility
   showPasswordStudent.value = false; // Reset student password visibility
   adminLoginMode.value = false; // Reset admin login mode
@@ -13156,10 +13157,24 @@ const WELCOME_ACHIEVEMENT_KEY = 'helmquest-welcome-achievement';
  * Toggle between sign-in and sign-up forms and reset ephemeral state.
  */
 function switchAuthMode(mode) {
+  if (authMode.value === 'student-verification' && mode !== 'student-verification') {
+    firebaseApi.clearSession();
+    clearStudentFirebaseSession();
+  }
   authMode.value = mode;
-  if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
+  if (!['reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
-  signupVerificationNotice.value = '';
+}
+
+function clearStudentFirebaseSession() {
+  const session = studentFirebaseSession.value;
+  studentFirebaseSession.value = null;
+  if (session) void session.firebase.closeFirebaseStudentSession(session.user).catch(() => {});
+}
+
+function leaveAuthScreen() {
+  switchAuthMode('signin');
+  goToScreen('landing');
 }
 
 function openAccountEmailLink() {
@@ -13172,7 +13187,8 @@ function openAccountEmailLink() {
   adminLoginMode.value = false;
   instructorLoginMode.value = role === 'instructor';
   accountEmailToken.value = link.get('token') || '';
-  switchAuthMode(mode === 'sign-in' ? 'signin' : mode);
+  switchAuthMode(mode === 'reset' ? 'reset' : 'signin');
+  if (mode === 'verify') authError.value = 'Sign in to request a new Firebase verification email.';
   goToScreen('auth');
 }
 
@@ -13185,6 +13201,10 @@ async function submitStudentSignup() {
   authError.value = '';
   const { studentId, name, password } = signupForm.value;
   const email = signupForm.value.email.trim().toLowerCase();
+  if (!email.endsWith('@dnsc.edu.ph')) {
+    authError.value = 'Use your DNSC email address (@dnsc.edu.ph).';
+    return;
+  }
   if (password.length < 8 || new TextEncoder().encode(password).length > 72) {
     authError.value = 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.';
     return;
@@ -13194,13 +13214,65 @@ async function submitStudentSignup() {
     const response = await firebaseApi.createStudent({ studentId: studentId.trim(), name: name.trim(), email, password });
     authForm.value.email = email;
     signupForm.value = { studentId: '', name: '', email: '', password: '' };
-    switchAuthMode('verification-code');
-    signupVerificationNotice.value = response.message;
+    try {
+      await beginStudentVerification(response, true);
+    } catch {
+      switchAuthMode('signin');
+      authError.value = 'Your account was created. Sign in to verify your email.';
+    }
   } catch (error) {
     authError.value = error.message || 'Unable to create your student account.';
   } finally {
     authSubmitting.value = false;
   }
+}
+
+async function beginStudentVerification(response, sendOnOpen = false) {
+  if (!response.firebaseCustomToken || !response.verificationToken) {
+    throw new Error('Firebase verification did not start. Sign in again to continue.');
+  }
+  const firebase = await import('./firebase/studentVerification.js');
+  const user = await firebase.startFirebaseStudentSession(response.firebaseCustomToken);
+  studentFirebaseSession.value = { firebase, user, token: response.verificationToken, sendOnOpen: sendOnOpen && !user.emailVerified };
+  if (sendOnOpen || !user.emailVerified) {
+    switchAuthMode('student-verification');
+    return;
+  }
+  await checkStudentVerification();
+}
+
+function sendStudentVerification() {
+  const session = studentFirebaseSession.value;
+  if (!session) throw new Error('Sign in again to verify your email.');
+  return session.firebase.sendStudentVerificationEmail(session.user);
+}
+
+async function checkStudentVerification() {
+  const session = studentFirebaseSession.value;
+  if (!session) throw new Error('Sign in again to verify your email.');
+  const idToken = await session.firebase.refreshStudentVerification(session.user);
+  if (studentFirebaseSession.value !== session) return;
+  if (!idToken) throw new Error('Open the verification link in your email and check again.');
+  const response = await firebaseApi.finishStudentLogin(idToken, session.token);
+  if (studentFirebaseSession.value !== session) return;
+  const studentData = response.student;
+  await proceedWithAuthentication({
+    id: studentData.id,
+    name: studentData.name,
+    email: studentData.email,
+    studentId: studentData.studentId,
+    instructorid: studentData.instructorid || studentData.instructorId,
+    enrolledSyllabusId: studentData.enrolledSyllabusId,
+    role: 'student',
+    status: studentData.status,
+    xp: studentTotalXp(studentData),
+    total_xp: studentData.total_xp,
+    rank: studentData.rank,
+    rankId: studentData.rankId,
+    badges: studentData.badges,
+    completed: studentData.completed,
+    rankSettings: response.rankSettings,
+  });
 }
 
 function submitLoginOnEnter(event) {
@@ -13300,40 +13372,9 @@ async function mockAuthenticate(event) {
 // Student access comes from email verification and the saved enrollment.
 async function tryStudentAuthenticationFallback(email, password) {
   try {
-    const response = await window.firebaseApi.loginStudent(email, password);
-    const studentData = response.student;
-    if (instructorLoginMode.value) {
-      authError.value = 'Invalid instructor credentials. Student accounts cannot access the instructor console.';
-      return;
-    }
-    if (studentData.status === 'pending') {
-      authError.value = studentData.instructorid || studentData.instructorId
-        ? 'Your enrollment is pending. Contact your instructor for help.'
-        : 'Your email is verified. Ask your instructor to enroll you in your subject.';
-      return;
-    }
-    if (studentData.status === 'rejected' || studentData.status === 'inactive') {
-      authError.value = 'Account disabled. Contact your instructor.';
-      return;
-    }
-    await proceedWithAuthentication({
-      id: studentData.id,
-      name: studentData.name,
-      email: studentData.email,
-      studentId: studentData.studentId,
-      instructorid: studentData.instructorid || studentData.instructorId,
-      enrolledSyllabusId: studentData.enrolledSyllabusId,
-      role: 'student',
-      status: studentData.status,
-      xp: studentTotalXp(studentData),
-      total_xp: studentData.total_xp,
-      rank: studentData.rank,
-      rankId: studentData.rankId,
-      badges: studentData.badges,
-      completed: studentData.completed,
-      rankSettings: response.rankSettings,
-    });
+    await beginStudentVerification(await window.firebaseApi.loginStudent(email, password));
   } catch (error) {
+    clearStudentFirebaseSession();
     console.error('Student login error:', error);
     authError.value = error?.name === 'TimeoutError'
       ? 'Unable to connect. Please try again.'

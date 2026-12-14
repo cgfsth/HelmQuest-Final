@@ -1,25 +1,25 @@
 // Students Routes
 import express from 'express';
 import bcrypt from 'bcrypt';
-import { db } from '../config/firebase-admin.js';
+import * as firebase from '../config/firebase-admin.js';
 import { studentProgressionFields } from '../../shared/progression.js';
 import { loadRankSettings, synchronizeStudentProgression } from '../services/progression.js';
 import { loadStudentTrainingRecord } from '../services/studentTrainingRecords.js';
-import { issueSession } from '../services/authSession.js';
+import { issueSession, verifyStudentVerificationToken } from '../services/authSession.js';
 import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
 
 import { logActivity, writeActivity } from '../services/activity.js';
-import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
-import { createNewAccount, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
+import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 import { isEnrollmentCourse, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
+import { startStudentVerification, syncStudentFirebaseVerification } from '../services/studentFirebaseAuth.js';
 
+const { db } = firebase;
 const router = express.Router();
-const emailFlows = createAccountEmailFlows({ db });
 const signupLimit = limitAccountAttempts({ limit: 40, windowMs: 15 * 60_000 });
 const verificationLimit = limitAccountAttempts({ limit: 60, windowMs: 15 * 60_000 });
 const loginLimit = limitAccountAttempts({ limit: 150, windowMs: 15 * 60_000 });
-const duplicateEmail = 'This email is already registered. Sign in if you verified it, or choose Enter verification code below.';
-const publicStudent = ({ password, ...student }) => student;
+const duplicateEmail = 'This email is already registered. Sign in to continue verifying your email or check your enrollment.';
+const publicStudent = ({ password, firebaseUid, ...student }) => student;
 const enrollmentActor = (id, name) => ({ id, name, role: 'student' });
 const awaitingAssignment = student => student.emailVerifiedAt !== undefined && student.status === 'pending' &&
   !student.instructorid && !student.instructorId;
@@ -39,10 +39,10 @@ router.post('/signup', signupLimit, async (req, res) => {
       });
     }
 
-    if (!validAccountEmail(email)) {
+    if (!validAccountEmail(email) || !email.endsWith('@dnsc.edu.ph')) {
       return res.status(400).json({ 
         error: 'Bad Request', 
-        message: 'Enter a valid email address.'
+        message: 'Use your DNSC email address (@dnsc.edu.ph).'
       });
     }
 
@@ -94,15 +94,13 @@ router.post('/signup', signupLimit, async (req, res) => {
     });
     if (!docRef) return res.status(409).json({ message: duplicateEmail });
 
-    let emailSent = false;
     try {
-      emailSent = await emailFlows.sendAction('student', docRef.id, 'verify');
+      const verification = await startStudentVerification(firebase.auth, docRef.id, studentData);
+      res.status(201).json({ studentId: docRef.id, ...verification });
     } catch (error) {
-      console.error('Signup verification email failed:', emailFailure(error));
+      console.error('Firebase verification could not start after registration:', error.code || error.name);
+      res.status(201).json({ studentId: docRef.id, message: 'Your account was created. Sign in to verify your email.' });
     }
-    res.status(201).json({ studentId: docRef.id, emailSent,
-      message: emailSent ? 'We sent a 6-digit verification code to your email.'
-        : 'Your account was created. Email delivery failed. Use Resend code to try again.' });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ 
@@ -190,42 +188,6 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
   }
 });
 
-router.post('/signup/resend-verification', signupLimit, async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const email = normalizeAccountEmail(req.body?.email);
-  if (!validAccountEmail(email)) {
-    return res.status(400).json({ message: 'Enter a valid email address.' });
-  }
-  try {
-    const account = await findAccountByEmail(db, 'student', email);
-    if (account) await emailFlows.sendAction('student', account.id, 'verify');
-  } catch (error) {
-    console.error('Signup verification email request failed:', emailFailure(error));
-  }
-  res.status(202).json({
-    message: 'If verification is still pending, check your inbox or spam folder for the code. Wait a minute between requests.'
-  });
-});
-
-router.post('/signup/verify', verificationLimit, async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const email = normalizeAccountEmail(req.body?.email);
-  const code = req.body?.code;
-  if (!validAccountEmail(email) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({ message: 'Enter your email and 6-digit verification code.' });
-  }
-  try {
-    const account = await findAccountByEmail(db, 'student', email);
-    if (!account || !await emailFlows.consumeVerificationCode(account.id, email, code)) {
-      return res.status(400).json({ message: 'This code is invalid, expired, or already used. Check the latest email or request a new code.' });
-    }
-    res.json({ message: 'Email verified. You can sign in once your instructor enrolls you in a subject.' });
-  } catch (error) {
-    console.error('Signup verification failed:', emailFailure(error));
-    res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
-  }
-});
-
 // GET /api/v1/students/pending - Get pending students for specific instructor
 router.get('/pending', requireMissionUser, async (req, res) => {
   const actor = req.missionUser;
@@ -298,9 +260,11 @@ router.put('/:id/approve', requireMissionUser, (req, res) => decideEnrollment(re
 router.put('/:id/reject', requireMissionUser, (req, res) => decideEnrollment(req, res, false));
 
 // GET /api/v1/students - Get all students (with optional instructor filter)
-router.get('/', async (req, res) => {
+router.get('/', requireMissionUser, async (req, res) => {
+  const actor = req.missionUser;
+  if (!['instructor', 'admin'].includes(actor.role)) return res.status(403).json({ message: 'Staff access is required.' });
   try {
-    const { instructorId } = req.query;
+    const instructorId = actor.role === 'instructor' ? actor.id : req.query.instructorId;
     
     let query = db.collection('students');
     
@@ -326,7 +290,7 @@ router.get('/', async (req, res) => {
 });
 
 // GET /api/v1/students/:id - Get student by ID
-router.get('/:id', async (req, res) => {
+router.get('/:id', requireMissionUser, requireStudentTrainingAccess, async (req, res) => {
   try {
     const settings = await loadRankSettings();
     const student = await synchronizeStudentProgression(db.collection('students').doc(req.params.id), settings);
@@ -447,34 +411,47 @@ router.post('/login', loginLimit, async (req, res) => {
       });
     }
 
-    if (studentData.emailVerifiedAt === null || studentData.firstLoginRequired === true) return res.status(403).json({
-      code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email before signing in. Choose Enter verification code from student registration.'
-    });
-
-    // Return student data WITHOUT password
-    const settings = await loadRankSettings();
-    // Login only needs the profile already read for authentication. Progression
-    // writes belong to rewards/profile sync, not an extra login transaction.
-    const { password: _, ...studentWithoutPassword } = {
-      ...studentData, ...studentProgressionFields(studentData, settings)
-    };
-    
-    if (studentData.status === 'active') {
-      await logActivity(db, { actor: enrollmentActor(studentDoc.id, studentData.name), module: 'Accounts',
-        action: 'Sign in', description: 'Signed in to HelmQuest.' });
+    if (['inactive', 'rejected'].includes(studentData.status)) {
+      return res.status(403).json({ message: 'Account disabled. Contact your instructor.' });
     }
-    res.json({
-      message: 'Login successful', 
-      ...(studentData.status === 'active' ? { sessionToken: issueSession(studentDoc.id, 'student') } : {}),
-      student: { id: studentDoc.id, ...studentWithoutPassword },
-      rankSettings: settings
-    });
+    res.json(await startStudentVerification(firebase.auth, studentDoc.id, studentData));
   } catch (error) {
-    console.error('Login error:', error);
-    res.status(500).json({ 
-      error: 'Server Error', 
-      message: error.message 
+    console.error('Student sign-in failed:', error.code || error.name);
+    res.status(503).json({ message: 'Student sign-in is unavailable. Please try again.' });
+  }
+});
+
+router.post('/session', verificationLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const proof = verifyStudentVerificationToken(req.body?.verificationToken);
+  const idToken = req.headers.authorization?.match(/^Bearer ([^\s]+)$/i)?.[1];
+  const signInAgain = { message: 'Your verification session expired. Sign in again to continue.' };
+  if (!proof || !idToken) return res.status(401).json(signInAgain);
+  try {
+    const decoded = await firebase.auth.verifyIdToken(idToken, true);
+    if (decoded.uid !== proof.firebaseUid || decoded.firebase?.sign_in_provider !== 'custom' || !decoded.email) {
+      return res.status(401).json(signInAgain);
+    }
+    if (decoded.email_verified !== true) return res.status(403).json({
+      code: 'EMAIL_NOT_VERIFIED', message: 'Open the verification link in your email and check again.'
     });
+    const profile = await syncStudentFirebaseVerification(db, proof, decoded);
+    if (!profile) return res.status(401).json(signInAgain);
+    if (profile.status !== 'active') {
+      return res.status(403).json(profile.status === 'pending'
+        ? { code: 'ENROLLMENT_PENDING', message: 'Your email is verified. Wait for your instructor to approve your enrollment.' }
+        : { message: 'Account disabled. Contact your instructor.' });
+    }
+    const settings = await loadRankSettings();
+    await logActivity(db, { actor: enrollmentActor(proof.id, profile.name), module: 'Accounts',
+      action: 'Sign in', description: 'Signed in to HelmQuest.' });
+    res.json({ sessionToken: issueSession(proof.id, 'student'), rankSettings: settings,
+      student: publicStudent({ ...profile, ...studentProgressionFields(profile, settings), id: proof.id }) });
+  } catch (error) {
+    if (['auth/argument-error', 'auth/invalid-id-token', 'auth/id-token-expired', 'auth/id-token-revoked',
+      'auth/user-disabled', 'auth/user-not-found'].includes(error.code)) return res.status(401).json(signInAgain);
+    console.error('Firebase student session failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
   }
 });
 

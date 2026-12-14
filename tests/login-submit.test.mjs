@@ -18,17 +18,17 @@ function deferred() {
 }
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 
-test('student registration opens code entry with the registered email after a single signup request', async () => {
+test('student registration starts Firebase verification once and restricts new signups to DNSC', async () => {
   for (const email of ['cadet@gmail.com', 'cadet@dnsc.edu.ph']) {
     const response = deferred();
     const calls = [];
-    const emailSent = email.endsWith('@gmail.com');
-    const notice = emailSent ? 'Verification code sent' : 'Try Resend code';
+    const verificationStarts = [];
     const dependencies = {
       authMode: ref('signup'), accountEmailToken: ref(''), authError: ref(''), authSubmitting: ref(false),
-      signupVerificationNotice: ref(''), authForm: ref({ email: '', password: '' }),
+      authForm: ref({ email: '', password: '' }),
       signupForm: ref({ studentId: ' S-1 ', name: ' Test Student ', email: email.toUpperCase() + ' ', password: 'test-password' }),
-      firebaseApi: { createStudent: data => { calls.push(data); return response.promise; } }
+      firebaseApi: { createStudent: data => { calls.push(data); return response.promise; } },
+      beginStudentVerification: async (...args) => { verificationStarts.push(args); dependencies.authMode.value = 'student-verification'; }
     };
     const submit = new Function(...Object.keys(dependencies), `
       ${actualFunction('switchAuthMode')}
@@ -37,13 +37,20 @@ test('student registration opens code entry with the registered email after a si
     `)(...Object.values(dependencies));
     const pending = submit();
     await submit();
+    if (email.endsWith('@gmail.com')) {
+      await pending;
+      assert.equal(calls.length, 0);
+      assert.match(dependencies.authError.value, /@dnsc\.edu\.ph/);
+      continue;
+    }
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0], { studentId: 'S-1', name: 'Test Student', email, password: 'test-password' });
-    response.resolve({ emailSent, message: notice });
+    const challenge = { firebaseCustomToken: 'test-firebase-token', verificationToken: 'test-challenge' };
+    response.resolve(challenge);
     await pending;
-    assert.equal(dependencies.authMode.value, 'verification-code');
+    assert.equal(dependencies.authMode.value, 'student-verification');
     assert.equal(dependencies.authForm.value.email, email);
-    assert.equal(dependencies.signupVerificationNotice.value, notice);
+    assert.deepEqual(verificationStarts, [[challenge, true]]);
     assert.equal(dependencies.signupForm.value.password, '');
   }
 });
@@ -57,6 +64,12 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
     authenticateUser, studentTotalXp, FormData,
     console: { error() {} },
     proceedWithAuthentication: async user => { users.push(user); await proceed?.(user); },
+    clearStudentFirebaseSession() {},
+    async beginStudentVerification({ student }) {
+      if (student.status === 'pending') throw new Error('Wait for your instructor to approve your enrollment.');
+      if (student.status !== 'active') throw new Error('Account disabled. Contact your instructor.');
+      await dependencies.proceedWithAuthentication({ ...student, role: 'student' });
+    },
     firebaseApi: {
       loginAdmin: async (email, password) => {
         calls.push(['admin', email, password]);
@@ -78,7 +91,7 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
   return { ...dependencies, ...handlers, calls, users };
 }
 
-test('student sign-in uses the registered Gmail address', async () => {
+test('an existing student can still start verification with the Gmail address on their record', async () => {
   const view = login();
   view.authForm.value.email = 'cadet@gmail.com';
   await view.mockAuthenticate();
@@ -187,7 +200,7 @@ test('approval and account-status checks still prevent restricted logins and rel
     await view.mockAuthenticate();
     assert.equal(view.users.length, 0);
     assert.equal(view.authSubmitting.value, false);
-    assert.match(view.authError.value, status === 'pending' ? /enroll you in your subject/ : /disabled/);
+    assert.match(view.authError.value, status === 'pending' ? /approve your enrollment/ : /disabled/);
   }
   const instructor = login({ role: 'instructor', api: async () => ({ instructor: { status: 'inactive' } }) });
   await instructor.mockAuthenticate();
@@ -198,6 +211,67 @@ test('approval and account-status checks still prevent restricted logins and rel
   await admin.mockAuthenticate();
   assert.equal(admin.users.length, 0);
   assert.match(admin.authError.value, /Invalid admin/);
+});
+
+test('checking student verification refreshes the token and requires a server-approved session', async () => {
+  const calls = [];
+  let idToken = null;
+  let approved = false;
+  const dependencies = {
+    studentFirebaseSession: ref({
+      user: { uid: 'student-firebase-uid' }, token: 'test-challenge',
+      firebase: { refreshStudentVerification: async user => { calls.push(['refresh', user.uid]); return idToken; } }
+    }),
+    firebaseApi: { finishStudentLogin: async (...args) => {
+      calls.push(['session', ...args]);
+      if (!approved) throw Object.assign(new Error('Awaiting enrollment.'), { code: 'ENROLLMENT_PENDING' });
+      return { student: { id: 'student-id', status: 'active', xp: 12 }, rankSettings: {} };
+    } },
+    studentTotalXp,
+    proceedWithAuthentication: async user => { calls.push(['dashboard', user.id]); }
+  };
+  const check = new Function(...Object.keys(dependencies), `${actualFunction('checkStudentVerification')}; return checkStudentVerification;`)(
+    ...Object.values(dependencies)
+  );
+  await assert.rejects(check(), /verification link/);
+  assert.deepEqual(calls, [['refresh', 'student-firebase-uid']]);
+  idToken = 'refreshed-id-token';
+  await assert.rejects(check(), /Awaiting enrollment/);
+  assert.deepEqual(calls.at(-1), ['session', 'refreshed-id-token', 'test-challenge']);
+  approved = true;
+  await check();
+  assert.deepEqual(calls.at(-1), ['dashboard', 'student-id']);
+});
+
+test('the verification screen remembers the 60-second resend delay across mounts', async () => {
+  const component = readFileSync(new URL('../src/components/StudentEmailVerification.vue', import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const functions = ['refreshCooldown', 'send'].map(name => {
+    const start = component.search(new RegExp(`(?:async )?function ${name}\\(`));
+    return component.slice(start, component.indexOf('\n}', start) + 2);
+  }).join('\n');
+  const memory = new Map();
+  let now = 10_000;
+  let sends = 0;
+  const mount = () => {
+    const dependencies = {
+      Date: { now: () => now }, cooldownKey: 'student-uid', resendDelay: 60_000, clock: ref(0), cooldownEnd: ref(0),
+      busy: ref(false), verified: ref(false), sending: ref(false), status: ref(''), error: ref(''),
+      localStorage: { getItem: key => memory.get(key), setItem: (key, value) => memory.set(key, value) },
+      props: { sendEmail: async () => { sends++; } }
+    };
+    dependencies.secondsLeft = { get value() {
+      return Math.max(0, Math.ceil((dependencies.cooldownEnd.value - dependencies.clock.value) / 1000));
+    } };
+    return new Function(...Object.keys(dependencies), `${functions}; return send;`)(...Object.values(dependencies));
+  };
+  await mount()();
+  now += 59_999;
+  await mount()();
+  assert.equal(sends, 1);
+  now += 1;
+  await mount()();
+  assert.equal(sends, 2);
 });
 
 function handoff({ loadMissions = async () => {}, loadStudent = async () => {} } = {}) {

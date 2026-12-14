@@ -23,7 +23,7 @@ export function createAccountRouter({ db, now = Date.now, send }) {
         if (role === 'instructor' && account.data().firstLoginRequired === true) {
           await emailFlows.sendInstructorInvitation(account.id, { requireExpired: true });
         } else {
-          await emailFlows.sendAction(role, account.id, 'reset');
+          await emailFlows.sendPasswordReset(role, account.id);
         }
       }
     } catch (error) {
@@ -33,23 +33,17 @@ export function createAccountRouter({ db, now = Date.now, send }) {
     res.status(202).json({ message: emailAcknowledgement });
   });
 
-  router.post(['/verify-email', '/reset-password'], passwordRequestLimit, async (req, res) => {
+  router.post('/reset-password', passwordRequestLimit, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const purpose = req.path === '/verify-email' ? 'verify' : 'reset';
     const { token, newPassword } = req.body || {};
-    if (purpose === 'reset' && !validAccountPassword(newPassword)) {
+    if (!validAccountPassword(newPassword)) {
       return res.status(400).json({ message: 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.' });
     }
     try {
-      if (!await emailFlows.consumeAction(token, purpose, newPassword)) {
-        const nextStep = purpose === 'verify'
-          ? 'If you still need to verify your email, request a code from student registration.'
-          : 'Request a new reset email from the sign-in screen.';
-        return res.status(400).json({ message: 'This link is invalid, expired, or already used. ' + nextStep });
+      if (!await emailFlows.consumePasswordReset(token, newPassword)) {
+        return res.status(400).json({ message: 'This link is invalid, expired, or already used. Request a new reset email from the sign-in screen.' });
       }
-      res.json({ message: purpose === 'verify'
-        ? 'Email verified. You can sign in once your instructor enrolls you in a subject.'
-        : 'Password reset. Sign in with your new password.' });
+      res.json({ message: 'Password reset. Sign in with your new password.' });
     } catch (error) {
       console.error('Account link could not be completed:', error.code || error.name);
       res.status(503).json({ message: 'Unable to complete this request. Please try again.' });

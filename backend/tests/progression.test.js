@@ -3,6 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import bcrypt from 'bcrypt';
 import { issueSession } from '../services/authSession.js';
+import { createStudentFirebaseAuth } from './helpers/studentFirebaseAuth.js';
 
 // In-memory Firestore adapter: run the actual backend routes/services without live writes.
 const collections = new Map();
@@ -73,7 +74,8 @@ const db = {
     return operation;
   }
 };
-jest.unstable_mockModule('../config/firebase-admin.js', () => ({ db }));
+const firebase = createStudentFirebaseAuth();
+jest.unstable_mockModule('../config/firebase-admin.js', () => ({ db, auth: firebase.auth }));
 const { default: studentsRoutes } = await import('../routes/students.js');
 const { default: missionScoresRoutes } = await import('../routes/mission_scores.js');
 const { default: quizScoresRoutes } = await import('../routes/quiz_scores.js');
@@ -364,14 +366,14 @@ test('repeated and concurrent grading reuses one quiz result and preserves gradi
 });
 
 test('refresh repairs a legacy student without changing XP or unrelated fields; repeated reads do not write', async () => {
-  const first = await request(app).get('/students/student').expect(200);
+  const first = await request(app).get('/students/student').set('Authorization', 'Bearer ' + issueSession('student', 'student')).expect(200);
   expect(first.body.student.rank).toBe('Deck Cadet');
   expect(first.body.student.badges).toEqual([{ id: 'welcome-aboard' }]);
   expect(bucket('students').get('student').xp).toBe(0);
   expect(bucket('students').get('student').unrelated).toEqual({ value: true });
   expect(updates[0].patch).not.toHaveProperty('xp');
   const writeCount = updates.length;
-  const second = await request(app).get('/students/student').expect(200);
+  const second = await request(app).get('/students/student').set('Authorization', 'Bearer ' + issueSession('student', 'student')).expect(200);
   expect(second.body).toEqual(first.body);
   expect(updates).toHaveLength(writeCount);
 });
@@ -420,22 +422,25 @@ test('repeated mission retries preserve duplicate marker, XP and badges', async 
   expect(bucket('students').get('student').badges).toHaveLength(2);
 });
 
-test('login returns normalized progression without a transaction or profile write', async () => {
+test('verified sign-in returns normalized progression without rewriting the existing profile', async () => {
+  const email = 'student@dnsc.edu.ph';
+  const { uid } = await firebase.auth.createUser({ email });
   bucket('students').set('student', {
-    xp: 2000, total_xp: 2000, rank: 'Deck Hand', email: 'student@dnsc.edu.ph',
+    xp: 2000, total_xp: 2000, rank: 'Deck Hand', email, status: 'active',
+    firebaseUid: uid, emailVerifiedAt: new Date(), firebaseEmailVerifiedAt: new Date(),
     password: await bcrypt.hash('password', 4), badges: ['Welcome Aboard', 'welcome-aboard']
   });
-  const transaction = jest.spyOn(db, 'runTransaction');
   for (let login = 0; login < 2; login++) {
-    const response = await request(app).post('/students/login').send({ email: 'student@dnsc.edu.ph', password: 'password' }).expect(200);
+    const challenge = await request(app).post('/students/login').send({ email, password: 'password' }).expect(200);
+    expect(challenge.body).not.toHaveProperty('sessionToken');
+    const response = await request(app).post('/students/session').set('Authorization', 'Bearer ' + firebase.idToken(email))
+      .send({ verificationToken: challenge.body.verificationToken }).expect(200);
     expect(response.body.student.rankId).toBe('bosun');
     expect(response.body.student.xp).toBe(2000);
     expect(response.body.student.badges).toHaveLength(4);
     expect(response.body.student).not.toHaveProperty('password');
   }
-  expect(transaction).not.toHaveBeenCalled();
   expect(updates.filter(write => write.name === 'students')).toEqual([]);
-  transaction.mockRestore();
 });
 
 test('signup initializes Deck Cadet and Welcome Aboard without missions', async () => {
@@ -451,7 +456,7 @@ test('course settings drive both backend awards and the configuration returned t
   const { DEFAULT_RANKS } = await import('../../shared/progression.js');
   bucket('course_settings').set('global', { ranks: DEFAULT_RANKS.map((rank, index) => ({ id: rank.id, minXp: index * 1000 })) });
   await submitScore('/mission-scores', { studentId: 'student', missionId: 'mission', score: 80, passed: true }).expect(201);
-  const response = await request(app).get('/students/student').expect(200);
+  const response = await request(app).get('/students/student').set('Authorization', 'Bearer ' + issueSession('student', 'student')).expect(200);
   expect(response.body.student.rankId).toBe('deck_cadet');
   expect(response.body.student.xpNextAt).toBe(1000);
   expect(response.body.rankSettings.ranks[1].minXp).toBe(1000);

@@ -51,9 +51,6 @@ export function loginAdmin(email, password) {
 
 const emailPaths = {
   forgot: '/auth/forgot-password',
-  resend: '/students/signup/resend-verification',
-  'verification-code': '/students/signup/verify',
-  verify: '/auth/verify-email',
   reset: '/auth/reset-password',
   'first-password': '/auth/first-password'
 };
@@ -415,7 +412,22 @@ export function getCourseClassList(syllabusId) {
  * @returns {Promise} Resolves to student data or rejects with error
  */
 export async function loginStudent(email, password, options = {}) {
-  return loginWithSession('/students/login', email, password, options);
+  clearSession();
+  return apiFetch('/students/login', { method: 'POST', body: JSON.stringify({ email, password }), timeoutMs: loginTimeoutMs, ...options });
+}
+
+export async function finishStudentLogin(idToken, verificationToken) {
+  const epoch = sessionEpoch;
+  const response = await apiFetch('/students/session', {
+    method: 'POST', headers: { Authorization: `Bearer ${idToken}` },
+    body: JSON.stringify({ verificationToken }), timeoutMs: loginTimeoutMs
+  });
+  if (epoch !== sessionEpoch) throw new DOMException('Session changed.', 'AbortError');
+  if (!response.sessionToken || response.student?.status !== 'active') {
+    throw new Error('Wait for your instructor to approve your enrollment.');
+  }
+  sessionToken = response.sessionToken;
+  return response;
 }
 
 /**

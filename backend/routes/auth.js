@@ -28,7 +28,8 @@ router.use(createAccountRouter({ db }));
 
 router.post('/demo-login', async (req, res) => {
   const user = DEMO_USERS[String(req.body.email || '').trim().toLowerCase()];
-  if (!user || (user.role === 'admin' && (process.env.NODE_ENV === 'production' || process.env.HELMQUEST_ADMIN_PASSWORD_HASH)) ||
+  if (!user || (process.env.NODE_ENV === 'production' && ['admin', 'student'].includes(user.role)) ||
+      (user.role === 'admin' && process.env.HELMQUEST_ADMIN_PASSWORD_HASH) ||
       req.body.password !== user.password) {
     return res.status(401).json({ error: 'Unauthorized', message: 'Invalid email or password' });
   }

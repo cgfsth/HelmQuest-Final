@@ -6,7 +6,8 @@ const mailVariables = [
   'GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'
 ];
 const originalValues = Object.fromEntries(mailVariables.map(name => [name, process.env[name]]));
-const codeMessage = { subject: 'Your HelmQuest code', message: 'Enter this code.', verificationCode: '012345' };
+const resetMessage = { subject: 'Reset your HelmQuest password', message: 'Use this link to reset your password.',
+  button: 'Reset password', link: 'https://helmquest.example/#account=reset' };
 
 beforeEach(() => {
   for (const name of mailVariables) delete process.env[name];
@@ -24,19 +25,20 @@ function configureGmail() {
   Object.assign(process.env, {
     ACCOUNT_EMAIL_PROVIDER: 'gmail',
     ACCOUNT_EMAIL_FROM: 'HelmQuest <helmquest-sender@gmail.com>',
+    HELMQUEST_PUBLIC_URL: 'https://helmquest.example/',
     GMAIL_CLIENT_ID: 'test-client-id',
     GMAIL_CLIENT_SECRET: 'test-client-secret',
     GMAIL_REFRESH_TOKEN: 'test-refresh-token'
   });
 }
 
-test.each(['student@gmail.com', 'student@dnsc.edu.ph'])('Gmail delivers the same code template to %s', async recipient => {
+test.each(['student@gmail.com', 'student@dnsc.edu.ph'])('Gmail delivers password reset mail to %s', async recipient => {
   configureGmail();
   const fetchMock = jest.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json({ access_token: 'test-access-token' }))
     .mockResolvedValueOnce(Response.json({ id: 'test-message-id' }));
 
-  await sendAccountEmail(recipient, codeMessage);
+  await sendAccountEmail(recipient, resetMessage);
   expect(fetchMock).toHaveBeenCalledTimes(2);
   const [tokenUrl, tokenOptions] = fetchMock.mock.calls[0];
   expect(tokenUrl).toBe('https://oauth2.googleapis.com/token');
@@ -56,7 +58,7 @@ test.each(['student@gmail.com', 'student@dnsc.edu.ph'])('Gmail delivers the same
   expect(raw).not.toContain('test-refresh-token');
   const parts = [...raw.matchAll(/Content-Type: text\/(plain|html); charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n\r\n--/g)];
   expect(parts.map(part => part[1])).toEqual(['plain', 'html']);
-  for (const part of parts) expect(Buffer.from(part[2], 'base64').toString('utf8')).toContain(codeMessage.verificationCode);
+  for (const part of parts) expect(Buffer.from(part[2], 'base64').toString('utf8')).toContain(resetMessage.link);
 });
 
 test('Gmail reports revoked sender authorization without making a send request', async () => {
@@ -64,19 +66,20 @@ test('Gmail reports revoked sender authorization without making a send request',
   const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(
     { error: 'invalid_grant', error_description: 'provider response details' }, { status: 400 }
   ));
-  await expect(sendAccountEmail('student@gmail.com', codeMessage)).rejects.toThrow('Gmail sender authorization expired or was revoked.');
+  await expect(sendAccountEmail('student@gmail.com', resetMessage)).rejects.toThrow('Gmail sender authorization expired or was revoked.');
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 test('Resend remains the default provider for existing deployments', async () => {
   process.env.ACCOUNT_EMAIL_FROM = 'HelmQuest <no-reply@example.com>';
   process.env.RESEND_API_KEY = 'test-resend-key';
+  process.env.HELMQUEST_PUBLIC_URL = 'https://helmquest.example/';
   const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ id: 'test-message-id' }));
 
-  await sendAccountEmail('student@dnsc.edu.ph', codeMessage);
+  await sendAccountEmail('student@dnsc.edu.ph', resetMessage);
   const [url, options] = fetchMock.mock.calls[0];
   expect(url).toBe('https://api.resend.com/emails');
   expect(JSON.parse(options.body)).toMatchObject({
-    from: process.env.ACCOUNT_EMAIL_FROM, to: ['student@dnsc.edu.ph'], subject: codeMessage.subject
+    from: process.env.ACCOUNT_EMAIL_FROM, to: ['student@dnsc.edu.ph'], subject: resetMessage.subject
   });
 });

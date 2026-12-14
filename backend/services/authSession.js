@@ -27,12 +27,23 @@ function verifyToken(token) {
 }
 
 export function issueSession(id, role) {
-  return issueToken({ id, role, expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+  return issueToken({ id, role, ...(role === 'student' && { studentSessionVersion: 2 }),
+    expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
 }
 
 export function verifySession(token) {
   const session = verifyToken(token);
-  return session && !session.purpose ? session : null;
+  return session && !session.purpose && (session.role !== 'student' || session.studentSessionVersion === 2) ? session : null;
+}
+
+export function issueStudentVerificationToken(id, firebaseUid, passwordVersion) {
+  return issueToken({ id, firebaseUid, passwordVersion, role: 'student', purpose: 'firebase-email',
+    expiresAt: Date.now() + 60 * 60 * 1000 });
+}
+
+export function verifyStudentVerificationToken(token) {
+  const session = verifyToken(token);
+  return session?.role === 'student' && session.purpose === 'firebase-email' ? session : null;
 }
 
 export function issueFirstPasswordToken(id, passwordVersion, credentialExpiry) {

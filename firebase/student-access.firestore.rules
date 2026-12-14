@@ -1,0 +1,37 @@
+// Merge inside /databases/{database}/documents. Exclude the following collections
+// from broader client allow rules. HelmQuest normally accesses them through its API.
+function verifiedApprovedStudent(studentId) {
+  let profile = /databases/$(database)/documents/students/$(studentId);
+  return request.auth != null
+    && request.auth.token.email_verified == true
+    && request.auth.token.firebase.sign_in_provider == 'custom'
+    && exists(profile)
+    && get(profile).data.firebaseUid == request.auth.uid
+    && get(profile).data.email == request.auth.token.email
+    && get(profile).data.firebaseEmailVerifiedAt is timestamp
+    && get(profile).data.status == 'active';
+}
+
+match /students/{document=**} {
+  allow read, write: if false;
+}
+
+match /mission_score/{resultId} {
+  allow read: if verifiedApprovedStudent(resource.data.get('studentId', resource.data.get('studentid', '')));
+  allow write: if false;
+}
+
+match /quiz_score/{resultId} {
+  allow read: if verifiedApprovedStudent(resource.data.get('studentId', resource.data.get('studentid', '')));
+  allow write: if false;
+}
+
+match /student_module_progress/{progressId} {
+  allow read: if verifiedApprovedStudent(resource.data.get('studentId', resource.data.get('studentid', '')));
+  allow write: if false;
+}
+
+match /mission_attempts/{attemptId} {
+  allow read: if verifiedApprovedStudent(resource.data.get('studentId', resource.data.get('studentid', '')));
+  allow write: if false;
+}

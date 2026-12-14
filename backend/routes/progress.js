@@ -2,13 +2,14 @@
 import express from 'express';
 import { db } from '../config/firebase-admin.js';
 import { loadRankSettings, synchronizeStudentProgression } from '../services/progression.js';
+import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
 
 const router = express.Router();
 
 // GET /api/v1/progress/student/:studentId - Get student progress
-router.get('/student/:studentId', async (req, res) => {
+router.get('/student/:id', requireMissionUser, requireStudentTrainingAccess, async (req, res) => {
   try {
-    const { studentId } = req.params;
+    const studentId = req.params.id;
     
     // Get student data
     const rankSettings = await loadRankSettings();
