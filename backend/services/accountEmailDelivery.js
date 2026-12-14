@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 export class EmailDeliveryError extends Error {
   constructor(message) {
     super(message);
@@ -51,15 +53,81 @@ export function renderAccountEmail({ subject, message, button, link, temporaryPa
   };
 }
 
+const gmailAddress = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z0-9-]+$/i;
+const encodeMimeWord = text => `=?UTF-8?B?${Buffer.from(text).toString('base64')}?=`;
+
+function gmailMessage(from, to, { subject, text, html }) {
+  const namedSender = from.match(/^([^<>\r\n]+)<([^<>\r\n]+)>$/);
+  const sender = (namedSender?.[2] || from).trim();
+  if (!gmailAddress.test(sender) || !gmailAddress.test(to)) {
+    throw new EmailDeliveryError('Gmail requires valid sender and recipient addresses.');
+  }
+  const fromHeader = namedSender ? `${encodeMimeWord(namedSender[1].trim())} <${sender}>` : sender;
+  const boundary = 'helmquest-' + randomBytes(16).toString('hex');
+  const part = (type, value) => [
+    '--' + boundary,
+    `Content-Type: text/${type}; charset=UTF-8`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from(value).toString('base64').match(/.{1,76}/g)?.join('\r\n') || '',
+    ''
+  ];
+  const mime = [
+    'From: ' + fromHeader,
+    'To: ' + to,
+    'Subject: ' + encodeMimeWord(subject),
+    'Date: ' + new Date().toUTCString(),
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    ...part('plain', text),
+    ...part('html', html),
+    '--' + boundary + '--',
+    ''
+  ].join('\r\n');
+  return { sender, raw: Buffer.from(mime).toString('base64url') };
+}
+
+async function sendWithGmail(from, to, mail, signal) {
+  const { GMAIL_CLIENT_ID: clientId, GMAIL_CLIENT_SECRET: clientSecret, GMAIL_REFRESH_TOKEN: refreshToken } = process.env;
+  if (!clientId || !clientSecret || !refreshToken) throw new EmailDeliveryError('Gmail authorization is not configured.');
+  const { sender, raw } = gmailMessage(from, to, mail);
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    signal,
+    body: new URLSearchParams({
+      client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token'
+    })
+  });
+  const token = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !token?.access_token) {
+    throw new EmailDeliveryError(token?.error === 'invalid_grant' ? 'Gmail sender authorization expired or was revoked.'
+      : `Gmail sender authorization failed (HTTP ${tokenResponse.status}).`);
+  }
+  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(sender)}/messages/send`, {
+    method: 'POST',
+    signal,
+    headers: { Authorization: `Bearer ${token.access_token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw })
+  });
+  if (!response.ok) throw new EmailDeliveryError(`Gmail rejected the email (HTTP ${response.status}).`);
+}
+
 export async function sendAccountEmail(to, message) {
-  const { RESEND_API_KEY: apiKey, ACCOUNT_EMAIL_FROM: from, HELMQUEST_PUBLIC_URL: publicUrl } = process.env;
-  if (!apiKey || !from || (message.link && !publicUrl)) throw new EmailDeliveryError('Account email is not configured.');
+  const { ACCOUNT_EMAIL_PROVIDER: provider = 'resend', ACCOUNT_EMAIL_FROM: from, HELMQUEST_PUBLIC_URL: publicUrl } = process.env;
+  if (!from || (message.link && !publicUrl)) throw new EmailDeliveryError('Account email is not configured.');
+  const signal = AbortSignal.timeout(12_000);
+  const mail = renderAccountEmail(message);
   try {
+    if (provider === 'gmail') return await sendWithGmail(from, to, mail, signal);
+    if (provider !== 'resend') throw new EmailDeliveryError('Account email provider must be gmail or resend.');
+    const apiKey = process.env.RESEND_API_KEY;
+    if (!apiKey) throw new EmailDeliveryError('Account email is not configured.');
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      signal: AbortSignal.timeout(12_000),
+      signal,
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to: [to], ...renderAccountEmail(message) })
+      body: JSON.stringify({ from, to: [to], ...mail })
     });
     if (!response.ok) throw new EmailDeliveryError(`Resend rejected the email (HTTP ${response.status}).`);
   } catch (error) {

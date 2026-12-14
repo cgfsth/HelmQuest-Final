@@ -735,7 +735,7 @@
              : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Verify your DNSC email to finish registration'
+          {{ authMode === 'signup' ? 'Verify your email to finish registration'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -754,7 +754,7 @@
                 required
                 :disabled="authSubmitting"
                 v-model="authForm.email" 
-                placeholder="name@dnsc.edu.ph"
+                placeholder="you@example.com"
               />
             </div>
           </label>
@@ -13185,10 +13185,6 @@ async function submitStudentSignup() {
   authError.value = '';
   const { studentId, name, password } = signupForm.value;
   const email = signupForm.value.email.trim().toLowerCase();
-  if (!email.endsWith('@dnsc.edu.ph')) {
-    authError.value = 'Use your DNSC email address (@dnsc.edu.ph).';
-    return;
-  }
   if (password.length < 8 || new TextEncoder().encode(password).length > 72) {
     authError.value = 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.';
     return;
@@ -13207,66 +13203,6 @@ async function submitStudentSignup() {
   }
 }
 
-/**
- * Main authentication function with multi-method support and backward compatibility
- * 
- * Handles authentication for multiple user types through a priority-based system
- * that maintains backward compatibility with existing demo accounts while enabling
- * Firestore-based authentication for dynamically created users.
- * 
- * AUTHENTICATION PRIORITY ORDER:
- * 1. Demo accounts (DEMO_USERS) - Highest priority for backward compatibility
- * 2. Instructor Firestore authentication (@helmquest.edu.ph emails + @dnsc.edu.ph when in instructor mode)
- * 3. Student Firestore authentication (@dnsc.edu.ph emails)
- * 4. Error message for unmatched patterns
- * 
- * EMAIL PATTERN DETECTION RULES:
- * - @helmquest.local → Demo account check ONLY (instructor-marcus@helmquest.local)
- * - @dnsc.edu.ph → Both instructor AND student Firestore authentication (priority: instructor when in instructor login mode)
- * - @helmquest.edu.ph → Instructor Firestore authentication (instructors created via admin)
- * - admin@helmquest.local → Demo admin account (hardcoded in DEMO_USERS)
- * - Other domains → Error message displayed
- * 
- * DEMO ACCOUNT BACKWARD COMPATIBILITY:
- * All existing demo accounts continue to work unchanged:
- * - instructor@helmquest.local / password
- * - instructor-marcus@helmquest.local / password
- * - admin@helmquest.local / password
- * - Various hardcoded student demo accounts
- * 
- * FIRESTORE AUTHENTICATION FLOW:
- * For @dnsc.edu.ph (Students AND Instructors):
- * 1. In instructor login mode: Try instructor authentication first, fallback to student
- * 2. In student login mode: Only try student authentication
- * 3. Backend queries appropriate collection ('instructor' or 'students') in Firestore
- * 4. Validates password with bcrypt comparison
- * 5. Checks user status (pending/active/rejected/inactive for students, active/inactive for instructors)
- * 6. Allows login based on status and role requirements
- * 
- * For @helmquest.edu.ph (Instructors Only):
- * 1. Call window.firebaseApi.loginInstructor(email, password)
- * 2. Backend queries 'instructor' collection in Firestore
- * 3. Validates password with bcrypt comparison
- * 4. Checks instructor status (active/inactive)
- * 5. Allows login only for 'active' status
- * 
- * ADMIN LOGIN MODE:
- * When adminLoginMode is enabled, only admin credentials are accepted.
- * This prevents non-admin users from accessing admin features.
- * 
- * ERROR HANDLING STRATEGY:
- * - Demo account check failure: Falls through to Firestore checks
- * - Firestore authentication failure: Generic "Invalid email or password"
- * - Status-based rejection: Specific messages for pending/inactive accounts
- * - Network errors: Handled gracefully with user-friendly messages
- * - Admin mode violations: Specific admin credential requirement message
- * 
- * SECURITY CONSIDERATIONS:
- * - No sensitive data logged to console in production
- * - Generic error messages prevent user enumeration
- * - Status validation prevents unauthorized access
- * - Password never transmitted in logs or error messages
- */
 function submitLoginOnEnter(event) {
   if (event.target?.tagName !== 'INPUT' || event.isComposing) return;
   event.preventDefault();
@@ -13332,7 +13268,7 @@ async function mockAuthenticate(event) {
           instructorid: instructorData.id,
         });
       } catch (error) {
-        if (email.endsWith('@dnsc.edu.ph') && !instructorLoginMode.value) {
+        if (!instructorLoginMode.value && error?.status === 401) {
           await tryStudentAuthenticationFallback(email, password);
         } else {
           console.error('Instructor login error:', error);
@@ -13346,7 +13282,7 @@ async function mockAuthenticate(event) {
       return;
     }
 
-    if (!adminLoginMode.value && email.endsWith('@dnsc.edu.ph') && window.firebaseApi) {
+    if (window.firebaseApi) {
       await tryStudentAuthenticationFallback(email, password);
       return;
     }
@@ -13361,10 +13297,7 @@ async function mockAuthenticate(event) {
   }
 }
 
-/**
- * Student authentication fallback for @dnsc.edu.ph emails
- * Used when instructor authentication fails or for direct student login
- */
+// Student access comes from email verification and the saved enrollment.
 async function tryStudentAuthenticationFallback(email, password) {
   try {
     const response = await window.firebaseApi.loginStudent(email, password);

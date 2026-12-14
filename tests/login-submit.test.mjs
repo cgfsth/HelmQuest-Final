@@ -19,14 +19,15 @@ function deferred() {
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 
 test('student registration opens code entry with the registered email after a single signup request', async () => {
-  for (const emailSent of [true, false]) {
+  for (const email of ['cadet@gmail.com', 'cadet@dnsc.edu.ph']) {
     const response = deferred();
     const calls = [];
+    const emailSent = email.endsWith('@gmail.com');
     const notice = emailSent ? 'Verification code sent' : 'Try Resend code';
     const dependencies = {
       authMode: ref('signup'), accountEmailToken: ref(''), authError: ref(''), authSubmitting: ref(false),
       signupVerificationNotice: ref(''), authForm: ref({ email: '', password: '' }),
-      signupForm: ref({ studentId: ' S-1 ', name: ' Test Student ', email: 'Cadet@DNSC.EDU.PH ', password: 'test-password' }),
+      signupForm: ref({ studentId: ' S-1 ', name: ' Test Student ', email: email.toUpperCase() + ' ', password: 'test-password' }),
       firebaseApi: { createStudent: data => { calls.push(data); return response.promise; } }
     };
     const submit = new Function(...Object.keys(dependencies), `
@@ -37,11 +38,11 @@ test('student registration opens code entry with the registered email after a si
     const pending = submit();
     await submit();
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0], { studentId: 'S-1', name: 'Test Student', email: 'cadet@dnsc.edu.ph', password: 'test-password' });
+    assert.deepEqual(calls[0], { studentId: 'S-1', name: 'Test Student', email, password: 'test-password' });
     response.resolve({ emailSent, message: notice });
     await pending;
     assert.equal(dependencies.authMode.value, 'verification-code');
-    assert.equal(dependencies.authForm.value.email, 'cadet@dnsc.edu.ph');
+    assert.equal(dependencies.authForm.value.email, email);
     assert.equal(dependencies.signupVerificationNotice.value, notice);
     assert.equal(dependencies.signupForm.value.password, '');
   }
@@ -76,6 +77,14 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
   `)(...Object.values(dependencies));
   return { ...dependencies, ...handlers, calls, users };
 }
+
+test('student sign-in uses the registered Gmail address', async () => {
+  const view = login();
+  view.authForm.value.email = 'cadet@gmail.com';
+  await view.mockAuthenticate();
+  assert.deepEqual(view.calls, [['student', 'cadet@gmail.com', 'password']]);
+  assert.equal(view.users[0].role, 'student');
+});
 
 for (const role of ['student', 'instructor']) {
   test(`${role}: the first submit starts once and remains locked until the dashboard finishes loading`, async () => {

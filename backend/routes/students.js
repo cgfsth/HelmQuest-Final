@@ -11,7 +11,7 @@ import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/
 import { logActivity, writeActivity } from '../services/activity.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
 import { createNewAccount, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
-import { isEnrollmentCourse, normalizeStudentId, validSchoolEmail, validStudentId } from '../services/studentClassList.js';
+import { isEnrollmentCourse, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
 
 const router = express.Router();
 const emailFlows = createAccountEmailFlows({ db });
@@ -35,15 +35,14 @@ router.post('/signup', signupLimit, async (req, res) => {
     if (!validStudentId(studentId) || typeof name !== 'string' || !name.trim() || !email || !password) {
       return res.status(400).json({ 
         error: 'Bad Request', 
-        message: 'Enter your student ID, full name, DNSC email and password.'
+        message: 'Enter your student ID, full name, email and password.'
       });
     }
 
-    // Validate email domain must be @dnsc.edu.ph
-    if (!validSchoolEmail(email)) {
+    if (!validAccountEmail(email)) {
       return res.status(400).json({ 
         error: 'Bad Request', 
-        message: 'Email must be a valid DNSC email address (@dnsc.edu.ph)' 
+        message: 'Enter a valid email address.'
       });
     }
 
@@ -102,7 +101,7 @@ router.post('/signup', signupLimit, async (req, res) => {
       console.error('Signup verification email failed:', emailFailure(error));
     }
     res.status(201).json({ studentId: docRef.id, emailSent,
-      message: emailSent ? 'We sent a 6-digit verification code to your DNSC email.'
+      message: emailSent ? 'We sent a 6-digit verification code to your email.'
         : 'Your account was created. Email delivery failed. Use Resend code to try again.' });
   } catch (error) {
     console.error('Signup error:', error);
@@ -145,8 +144,8 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
   const studentId = normalizeStudentId(req.body?.studentId);
   const email = normalizeAccountEmail(req.body?.email);
   const syllabusId = req.body?.syllabusId;
-  if (!validStudentId(studentId) || !validSchoolEmail(email) || !validSyllabusId(syllabusId)) {
-    return res.status(400).json({ message: 'Enter a student ID, DNSC email and subject.' });
+  if (!validStudentId(studentId) || !validAccountEmail(email) || !validSyllabusId(syllabusId)) {
+    return res.status(400).json({ message: 'Enter a student ID, email and subject.' });
   }
 
   try {
@@ -178,13 +177,13 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
       return result;
     });
     if (result === 'course-missing') return res.status(404).json({ message: 'Choose one of your published subjects.' });
-    if (result === 'not-registered') return res.status(404).json({ message: 'Ask the student to register in HelmQuest first. Then enter the DNSC email they registered with.' });
-    if (result === 'mismatch') return res.status(409).json({ message: 'The student ID and DNSC email do not match.' });
+    if (result === 'not-registered') return res.status(404).json({ message: 'Ask the student to register in HelmQuest first. Then enter the email they registered with.' });
+    if (result === 'mismatch') return res.status(409).json({ message: 'The student ID and email do not match.' });
     if (result === 'conflict') return res.status(409).json({ message: 'This student already belongs to another instructor.' });
     if (result === 'disabled') return res.status(409).json({ message: 'Ask the administrator to review this student account.' });
     req.activityRecorded = true;
     res.json({ message: result === 'enrolled' ? 'Student enrolled in the subject.' :
-      'Enrollment saved. The student will get access after verifying their DNSC email.' });
+      'Enrollment saved. The student will get access after verifying their email.' });
   } catch (error) {
     console.error('Student enrollment failed:', error.code || error.name);
     res.status(503).json({ message: 'Unable to enroll the student. Please try again.' });
@@ -194,8 +193,8 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
 router.post('/signup/resend-verification', signupLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const email = normalizeAccountEmail(req.body?.email);
-  if (!validSchoolEmail(email)) {
-    return res.status(400).json({ message: 'Enter a valid DNSC email address (@dnsc.edu.ph).' });
+  if (!validAccountEmail(email)) {
+    return res.status(400).json({ message: 'Enter a valid email address.' });
   }
   try {
     const account = await findAccountByEmail(db, 'student', email);
@@ -212,8 +211,8 @@ router.post('/signup/verify', verificationLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const email = normalizeAccountEmail(req.body?.email);
   const code = req.body?.code;
-  if (!validSchoolEmail(email) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({ message: 'Enter your DNSC email and 6-digit verification code.' });
+  if (!validAccountEmail(email) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ message: 'Enter your email and 6-digit verification code.' });
   }
   try {
     const account = await findAccountByEmail(db, 'student', email);

@@ -4,14 +4,14 @@
       {{ open ? 'Close enrollment form' : 'Enroll a student' }}
     </button>
     <form v-if="open" class="enrollment-form" :aria-busy="saving || loading" @submit.prevent="submit">
-      <p>Use the student ID and DNSC email from their HelmQuest registration.</p>
+      <p>Use the student ID and email from their HelmQuest registration.</p>
       <label>
         <span>Student ID</span>
         <input v-model.trim="studentId" type="text" maxlength="64" autocomplete="off" required :disabled="saving" />
       </label>
       <label>
-        <span>DNSC email</span>
-        <input v-model.trim="email" type="email" maxlength="254" placeholder="student@dnsc.edu.ph" required :disabled="saving" />
+        <span>Email address</span>
+        <input v-model.trim="email" type="email" maxlength="254" placeholder="student@example.com" required :disabled="saving" />
       </label>
       <label>
         <span>Subject</span>
@@ -41,7 +41,7 @@
       <p v-else-if="!roster.length">No students added to this subject yet.</p>
       <div v-else class="class-list-table">
         <table>
-          <thead><tr><th>Student ID</th><th>DNSC email</th><th>Status</th></tr></thead>
+          <thead><tr><th>Student ID</th><th>Email address</th><th>Status</th></tr></thead>
           <tbody>
             <tr v-for="student in roster" :key="student.email + student.studentId">
               <td>{{ student.studentId }}</td><td>{{ student.email }}</td><td>{{ student.status }}</td>

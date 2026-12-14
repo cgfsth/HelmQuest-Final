@@ -84,7 +84,7 @@ test('enrollment sends a live notification, preserves read status, and records a
 
     const api = request(base);
     const registration = {
-      studentId: 'DEMO-001', name: 'Demo Cadet', email: 'cadet@dnsc.edu.ph', password: 'demonstration-only'
+      studentId: 'DEMO-001', name: 'Demo Cadet', email: 'cadet@gmail.com', password: 'demonstration-only'
     };
     const enrollment = { studentId: registration.studentId, email: registration.email, syllabusId: 'navigation-demo' };
     await api.post('/students/enroll').set('Authorization', other).send(enrollment).expect(404);

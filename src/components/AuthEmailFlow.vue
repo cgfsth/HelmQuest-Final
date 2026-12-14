@@ -60,8 +60,8 @@ const instructions = {
   forgot: props.role === 'instructor'
     ? 'Enter your registered email. If your temporary password has expired, we will send a new invitation.'
     : 'Enter the address you registered with to receive a password reset link.',
-  'verification-code': 'Enter the code from your DNSC email. It expires after 10 minutes.',
-  verify: 'Confirm your DNSC email to complete registration and access your assigned subject once enrolled.',
+  'verification-code': 'Enter the code from your email. It expires after 10 minutes.',
+  verify: 'Confirm your email to complete registration and access your assigned subject once enrolled.',
   reset: 'Choose a new password with at least 8 characters.',
   'first-password': 'Choose a new password to activate your instructor account. Your temporary password will stop working.'
 };
