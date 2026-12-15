@@ -31,11 +31,11 @@ function page(api) {
   const scope = Vue.effectScope();
   const bindings = scope.run(() => new Function(...Object.keys(dependencies), `${bindingsSource}\n${detailSource}\n${csvSource}
     return { studentManagement, studentManagementLoading, studentManagementError, studentSearch, studentStatusFilter,
-      managedStudents, filteredManagedStudents, fetchStudentManagement, studentDetailLoading, studentDetailError,
+      classSubjectId, awaitingVerification, managedStudents, filteredManagedStudents, fetchStudentManagement, studentDetailLoading, studentDetailError,
       openStudentDetail, loadStudentDetailData, closeStudentDetail, buildStudentManagementCsv };`)(...Object.values(dependencies)));
   const setup = () => ({ ...dependencies, ...bindings, exportStudentRecords() {}, confirmRemoveStudent() {}, formatSessionDate: value => value });
   return { ...dependencies, ...bindings, scope,
-    html: () => renderToString(Vue.createSSRApp({ render: renderTable, setup })),
+    html: () => renderToString(Vue.createSSRApp({ render: renderTable, setup, components: { InstructorEnrollment: () => null } })),
     detailHtml: () => renderToString(Vue.createSSRApp({ render: renderDetail, setup })) };
 }
 
@@ -54,6 +54,33 @@ test('actual student table shows saved XP, rank and counts without browser-local
     assert.match(html, /Enrolled students: 2/);
     assert.doesNotMatch(html, /2 of 2 students/);
     assert.doesNotMatch(html, /Pending Student|Reset progress|Mission Score|Quiz Score/);
+  } finally { view.scope.stop(); }
+});
+
+test('one class list includes existing students and respects subject assignments, search and refresh', async () => {
+  const students = Array.from({ length: 4 }, (_, id) => ({ ...student, id: String(id), name: 'Cadet ' + id }));
+  students.push({ ...student, id: 'other', name: 'Another subject', enrolledSyllabusId: 'other' });
+  const view = page({ getInstructorStudentManagement: async () => ({ students,
+    awaitingVerification: [{ email: 'waiting@example.test', enrolledSyllabusId: 'nav' }] }) });
+  try {
+    await view.fetchStudentManagement();
+    view.classSubjectId.value = 'nav';
+    const html = await view.html();
+    assert.equal((html.match(/<table\b/g) || []).length, 1);
+    assert.match(html, /aria-label="Class list"/);
+    assert.match(html, /Enrolled students: 4/);
+    assert.match(html, /waiting@example.test/);
+    assert.doesNotMatch(html, /Another subject|No enrolled students/);
+    view.studentSearch.value = 'Cadet 2';
+    assert.deepEqual(view.filteredManagedStudents.value.map(row => row.id), ['2']);
+    view.studentSearch.value = '';
+    students.push({ ...student, id: 'new', enrolledSyllabusId: 'nav' });
+    await view.fetchStudentManagement();
+    assert.equal(view.managedStudents.value.length, 5);
+    view.classSubjectId.value = 'other';
+    assert.doesNotMatch(await view.html(), /waiting@example.test|Student One/);
+    view.classSubjectId.value = '';
+    assert.equal(view.managedStudents.value.length, 6);
   } finally { view.scope.stop(); }
 });
 

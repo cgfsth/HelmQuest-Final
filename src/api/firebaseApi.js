@@ -401,10 +401,6 @@ export function enrollStudent(enrollment) {
   return apiFetch('/students/enroll', { method: 'POST', body: JSON.stringify(enrollment), timeoutMs: 20000 });
 }
 
-export function getCourseClassList(syllabusId) {
-  return apiFetch(`/students/enrollments?${new URLSearchParams({ syllabusId })}`, { timeoutMs: 20000 });
-}
-
 /**
  * Authenticate student against Firestore
  * @param {string} email - Student email (should end with @dnsc.edu.ph)

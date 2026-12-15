@@ -10,7 +10,7 @@ import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/
 
 import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
-import { isEnrollmentCourse, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
+import { isEnrollmentCourse, loadClassMembers, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
 import { startStudentVerification, syncStudentFirebaseVerification } from '../services/studentFirebaseAuth.js';
 
 const { db } = firebase;
@@ -124,10 +124,12 @@ router.get('/enrollments', requireMissionUser, requireClassInstructor, async (re
   try {
     const course = (await db.collection('syllabi').doc(syllabusId).get()).data();
     if (!isEnrollmentCourse(course, id)) return res.status(404).json({ message: 'Choose one of your published subjects.' });
-    const roster = await db.collection('students').where('instructorid', '==', id).where('enrolledSyllabusId', '==', syllabusId).get();
-    const students = roster.docs.map(doc => {
-      const { studentId, email, status, emailVerifiedAt } = doc.data();
-      return { studentId: String(studentId ?? ''), email: email || '', status: status === 'active' ? 'Enrolled'
+    const roster = (await loadClassMembers(db, id)).filter(student =>
+      student.enrolledSyllabusId ? student.enrolledSyllabusId === syllabusId :
+        student.emailVerifiedAt !== null && !['pending', 'rejected'].includes(student.status));
+    const students = roster.map(student => {
+      const { studentId, email, status = 'active', emailVerifiedAt } = student;
+      return { studentId: String(studentId || student.studentid || ''), email: email || '', status: status === 'active' ? 'Enrolled'
         : status === 'pending' ? (emailVerifiedAt === null ? 'Awaiting email verification' : 'Pending') : 'Inactive' };
     });
     res.json({ students: students.sort((a, b) => a.studentId.localeCompare(b.studentId)) });

@@ -109,6 +109,23 @@ test('class endpoint returns only assigned accounts with canonical document IDs 
   expect(reads.every(read => !['training_modules', 'mission_scores', 'quizzes', 'quiz_scores'].includes(read.name))).toBe(true);
 });
 
+test('class membership includes legacy accounts once and separates subject assignments and unverified accounts', async () => {
+  collections.syllabi = [{ id: 'nav', title: 'Navigation', status: 'active', instructorId: 'teacher', storagePath: 'nav.pdf' }];
+  collections.students.push(
+    { ...student, id: 'both', instructorId: 'teacher', enrolledSyllabusId: 'nav', email: 'both@example.test' },
+    { ...student, id: 'other', enrolledSyllabusId: 'other', email: 'other@example.test' },
+    { ...student, id: 'moved', instructorid: 'other', instructorId: 'teacher', email: 'moved@example.test' },
+    { ...student, id: 'waiting', emailVerifiedAt: null, status: 'pending', enrolledSyllabusId: 'nav', email: 'waiting@example.test' });
+  const auth = 'Bearer ' + issueSession('teacher', 'instructor');
+  const roster = await request(app).get('/students/enrollments?syllabusId=nav').set('Authorization', auth).expect(200);
+  expect(roster.body.students.map(row => row.status).sort()).toEqual(['Awaiting email verification', 'Enrolled', 'Enrolled', 'Inactive']);
+  expect(JSON.stringify(roster.body)).not.toMatch(/other@example|moved@example|private-hash/);
+  const result = await request(app).get('/instructors/teacher/student-management').set('Authorization', auth).expect(200);
+  expect(result.body.students.map(row => row.id).sort()).toEqual(['both', 'legacy', 'other', 'pending', 'student']);
+  expect(result.body.students.find(row => row.id === 'both').enrolledSyllabusId).toBe('nav');
+  expect(result.body.awaitingVerification).toEqual([{ email: 'waiting@example.test', enrolledSyllabusId: 'nav' }]);
+});
+
 test('Review and compatibility endpoints return the same result counts, scores and details', async () => {
   const detail = await request(app).get('/instructors/teacher/students/student/training-record').set('Authorization', `Bearer ${issueSession('teacher', 'instructor')}`).expect(200);
   expect(detail.body.student).toEqual(build());

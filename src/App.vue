@@ -1105,15 +1105,19 @@
         <section v-show="instructorTab === 'students'" class="instructor-panel student-management-panel" aria-label="Class students">
           <div class="instructor-panel-header">
             <div>
-              <h2 class="instructor-panel-title">Your students <span v-if="studentManagement" class="student-count">{{ managedStudents.length }}</span></h2>
-              <p class="student-management-note">Account details and saved training progress for your class.</p>
+              <h2 class="instructor-panel-title">Class list <span v-if="studentManagement" class="student-count">{{ managedStudents.length }}</span></h2>
+              <p class="student-management-note">{{ classSubjectId ? 'Showing students for the selected subject.' : 'Showing students across all your subjects.' }}</p>
             </div>
             <div class="instructor-panel-actions">
               <button type="button" class="overview-action" @click="fetchStudentManagement" :disabled="studentManagementLoading">{{ studentManagementLoading ? 'Refreshing...' : 'Refresh' }}</button>
               <button type="button" class="instructor-export-btn" @click="exportStudentRecords" :disabled="studentManagementLoading || !!studentManagementError || !filteredManagedStudents.length">Export CSV</button>
             </div>
           </div>
-          <InstructorEnrollment v-if="instructorTab === 'students'" :key="currentUser.id" @enrolled="fetchStudentManagement" />
+          <InstructorEnrollment v-if="instructorTab === 'students'" :key="currentUser.id"
+            @subject-change="classSubjectId = $event" @enrolled="fetchStudentManagement" />
+          <p v-if="awaitingVerification.length" class="student-management-note" role="status">
+            Awaiting email verification: {{ awaitingVerification.map(student => student.email).join(', ') }}
+          </p>
           <div class="student-management-filters">
             <label class="student-search-field">
               <span>Search students</span>
@@ -1129,7 +1133,7 @@
           <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Approved students will appear here.</p>
           <p v-else-if="studentManagement && !filteredManagedStudents.length" class="overview-empty">No students match your search or status filter.</p>
           <div v-else-if="studentManagement" class="instructor-table-wrap student-management-table-wrap">
-            <table class="instructor-table student-management-table">
+            <table class="instructor-table student-management-table" aria-label="Class list">
               <thead><tr><th>Student</th><th>Rank / XP</th><th>Missions passed</th><th>Quizzes taken</th><th>Status</th><th>Records</th></tr></thead>
               <tbody>
                 <tr v-for="student in filteredManagedStudents" :key="student.id">
@@ -5322,7 +5326,13 @@ const studentDetailError = ref('');
 let studentManagementRequest = 0;
 let studentDetailRequest = 0;
 let studentManagementAbortController = null;
-const managedStudents = computed(() => (studentManagement.value?.students || []).filter(student => !['pending', 'rejected'].includes(student.status)));
+const classSubjectId = ref('');
+// Older class memberships cover the instructor's subjects until a specific one is assigned.
+const matchesClassSubject = student => !classSubjectId.value || !student.enrolledSyllabusId ||
+  student.enrolledSyllabusId === classSubjectId.value;
+const managedStudents = computed(() => (studentManagement.value?.students || []).filter(student =>
+  !['pending', 'rejected'].includes(student.status) && matchesClassSubject(student)));
+const awaitingVerification = computed(() => (studentManagement.value?.awaitingVerification || []).filter(matchesClassSubject));
 const filteredManagedStudents = computed(() => {
   const search = studentSearch.value.trim().toLowerCase();
   return managedStudents.value.filter(student =>
@@ -5361,6 +5371,7 @@ async function fetchStudentManagement() {
 }
 watch([() => currentUser.value?.id, userRole, activeScreen, instructorTab],
   ([id, role, screen, tab], [previousId, previousRole] = []) => {
+  if (id !== previousId || role !== 'instructor' || screen !== 'dashboard' || tab !== 'students') classSubjectId.value = '';
   if (id !== previousId || role !== previousRole) {
     studentManagementAbortController?.abort();
     studentManagementAbortController = null;
@@ -21311,7 +21322,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .student-management-note { margin: 6px 0 0; font-size: .82rem; line-height: 1.5; color: #94a3b8; }
 .student-management-filters { display: grid; grid-template-columns: minmax(0,1fr) 180px; gap: 14px; margin: 22px 0 16px; }
 .student-management-filters label { display: grid; gap: 6px; min-width: 0; font-size: .75rem; color: #94a3b8; }
-.student-management-filters input, .student-management-filters select { width: 100%; min-width: 0; height: 40px; padding: 8px 12px; border: 1px solid rgba(56,189,248,.25); border-radius: 8px; color: #e2e8f0; background: #0c192a; font: inherit; font-size: .85rem; }
+.student-management-filters input, .student-management-filters select { box-sizing: border-box; width: 100%; min-width: 0; height: 40px; padding: 8px 12px; border: 1px solid rgba(56,189,248,.25); border-radius: 8px; color: #e2e8f0; background: #0c192a; font: inherit; font-size: .85rem; }
 .student-management-filters input:focus, .student-management-filters select:focus { outline: 2px solid rgba(56,189,248,.6); outline-offset: 2px; }
 .student-management-table { width: 100%; min-width: 0; }
 .student-management-table th { font-size: .68rem; white-space: nowrap; }

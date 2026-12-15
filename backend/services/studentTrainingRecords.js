@@ -2,6 +2,7 @@ import { deriveProgression, studentTotalXp, studentProgressionFields } from '../
 import { canonicalMissionId, hasMissionCompletion } from './missionRewards.js';
 import { loadRankSettings } from './progression.js';
 import { canViewMission } from '../../shared/missionAccess.js';
+import { loadClassMembers } from './studentClassList.js';
 
 const number = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const time = value => value == null ? 0 : value?.toMillis?.() || new Date(value?.toDate?.() ?? value).getTime() || 0;
@@ -56,6 +57,7 @@ export function buildStudentTrainingRecord({ student, missions = [], quizzes = [
   const latestActivity = [...missionsDetail.map(record => record.completedAt), ...quizzesDetail.map(record => record.submittedAt)].filter(Boolean).sort().at(-1) || null;
   return {
     id: student.id, studentId: student.studentId || student.studentid || '', name: student.name || 'Student', email: student.email || '',
+    enrolledSyllabusId: student.enrolledSyllabusId || '',
     instructorId, status: student.status || 'active', xp: progression.xp, rank: progression.rank.name, rankId: progression.rank.id,
     xpProgress: progression.xpProgress.percent, xpNextAt: progression.xpProgress.nextAt, nextRank: progression.nextRank?.name || null,
     badgesEarned: fields.badgesEarned,
@@ -90,12 +92,13 @@ export async function loadStudentTrainingRecord(db, studentId, instructorId) {
 export async function loadInstructorStudentManagement(db, instructorId) {
   const instructor = await db.collection('instructor').doc(instructorId).get();
   if (!instructor.exists) return null;
-  const [canonical, legacy, data, rankSettings] = await Promise.all([
-    db.collection('students').where('instructorid', '==', instructorId).get(),
-    db.collection('students').where('instructorId', '==', instructorId).get(), catalog(db), loadRankSettings()
+  const [members, data, rankSettings] = await Promise.all([
+    loadClassMembers(db, instructorId), catalog(db), loadRankSettings()
   ]);
-  const students = [...new Map([...records(canonical), ...records(legacy)].map(student => [student.id, student])).values()]
-    .filter(student => owner(student) === instructorId && student.emailVerifiedAt !== null);
+  const students = members.filter(student => student.emailVerifiedAt !== null);
+  const awaitingVerification = members
+    .filter(student => student.status === 'pending' && student.emailVerifiedAt === null && student.enrolledSyllabusId)
+    .map(({ email, enrolledSyllabusId }) => ({ email, enrolledSyllabusId }));
   const batches = [];
   for (let index = 0; index < students.length; index += 10) {
     const ids = students.slice(index, index + 10).map(student => student.id);
@@ -107,5 +110,5 @@ export async function loadInstructorStudentManagement(db, instructorId) {
   const missionScores = scores.flatMap(([snapshot]) => records(snapshot));
   const quizScores = scores.flatMap(([, snapshot]) => records(snapshot));
   return { students: students.map(student => buildStudentTrainingRecord({ student, ...data, rankSettings, missionScores, quizScores }))
-    .sort((a, b) => a.name.localeCompare(b.name)), rankSettings };
+    .sort((a, b) => a.name.localeCompare(b.name)), awaitingVerification, rankSettings };
 }
