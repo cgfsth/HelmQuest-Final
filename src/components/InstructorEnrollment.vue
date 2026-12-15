@@ -1,60 +1,142 @@
 <template>
   <section class="enrollment-panel">
-    <button class="enroll-button" type="button" :aria-expanded="open" @click="toggle">
+    <button class="enroll-button" type="button" :aria-expanded="open" :disabled="saving" @click="toggle">
       {{ open ? 'Close enrollment form' : 'Enroll a student' }}
     </button>
-    <form v-if="open" class="enrollment-form" :aria-busy="saving || loading" @submit.prevent="submit">
-      <p>Use the student ID and email from their HelmQuest registration.</p>
-      <label>
-        <span>Student ID</span>
-        <input v-model.trim="studentId" type="text" maxlength="64" autocomplete="off" required :disabled="saving" />
-      </label>
-      <label>
-        <span>Email address</span>
-        <input v-model.trim="email" type="email" maxlength="254" placeholder="student@example.com" required :disabled="saving" />
-      </label>
-      <label>
-        <span>Subject</span>
-        <select v-model="syllabusId" required :disabled="loading || saving"
-          :title="subjects.find(subject => subject.id === syllabusId)?.title">
-          <option value="" disabled>{{ loading ? 'Loading subjects…' : 'Select a subject' }}</option>
-          <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.title }}</option>
-        </select>
-      </label>
-      <button class="enroll-button enroll-submit" type="submit" :disabled="loading || saving || !subjects.length">
-        {{ saving ? 'Enrolling…' : 'Enroll student' }}
-      </button>
-      <p v-if="loadingError" class="enroll-error" role="alert">
-        {{ loadingError }}
-        <button class="enroll-retry" type="button" @click="loadSubjects">Try again</button>
+    <div v-if="open" class="enrollment-form">
+      <form class="lookup" role="search" aria-label="Registered student accounts" @submit.prevent="search()">
+        <label>
+          <span>Find a student</span>
+          <input v-model="query" type="search" minlength="2" maxlength="254" autocomplete="off"
+            placeholder="Name, student ID or registered email" required :disabled="saving" />
+        </label>
+        <button class="enroll-button primary" :disabled="saving || searching || query.trim().length < 2">
+          <Search :size="16" /> {{ searching ? 'Searching…' : 'Search' }}
+        </button>
+      </form>
+      <p v-if="!searched && !searching && !error" class="hint">Search across all instructors. Students must verify their email before enrollment.</p>
+      <p v-if="searched && !matches.length" role="status">No student found. Check the spelling or ask the student to register first.</p>
+      <ul v-if="matches.length" aria-label="Search results">
+        <li v-for="student in matches" :key="student.id" :class="{ selected: selected?.id === student.id }">
+          <div class="identity"><strong>{{ student.name }}</strong><small>Student ID · {{ student.studentId || 'Unavailable' }}</small></div>
+          <div class="badges">
+            <span :class="student.verified ? 'verified' : 'warning'">{{ student.verified ? 'Verified' : 'Email not verified' }}</span>
+            <span :class="{ enrolled: student.enrolled }">{{ student.enrolled ? 'Enrolled' : 'Not enrolled' }}</span>
+          </div>
+          <div class="owner"><small>Instructor</small><strong>{{ student.instructorName || 'Unassigned' }}</strong>
+            <small v-if="student.subjectTitle">{{ student.subjectTitle }}</small>
+          </div>
+          <button v-if="student.canEnroll" type="button" class="enroll-button" :disabled="saving || selected?.id === student.id"
+            @click="select(student)">{{ selected?.id === student.id ? 'Selected' : 'Select' }}</button>
+          <small v-else-if="student.disabled" class="warning">Account disabled</small>
+          <small v-else-if="!student.verified" class="warning">Verification required</small>
+          <small v-else>{{ student.instructorName ? 'Assigned to another instructor' : 'Student ID required' }}</small>
+        </li>
+      </ul>
+      <p v-if="more" class="hint">Showing the first 10 matches. Search by student ID or full email to narrow the results.</p>
+      <form class="confirmation" @submit.prevent="submit">
+        <label>
+          <span>Subject</span>
+          <select v-model="syllabusId" required :disabled="loading || saving" :title="subject?.title">
+            <option value="" disabled>{{ loading ? 'Loading subjects…' : 'Select a subject' }}</option>
+            <option v-for="item in subjects" :key="item.id" :value="item.id">{{ item.title }}</option>
+          </select>
+        </label>
+        <template v-if="selected && !alreadyEnrolled">
+          <label>
+            <span>Confirm registered email</span>
+            <input v-model.trim="email" type="email" maxlength="254" autocomplete="off"
+              placeholder="student@dnsc.edu.ph" required :disabled="saving" />
+          </label>
+          <button class="enroll-button primary" type="submit" :disabled="loading || saving || !subject || !email">
+            {{ saving ? 'Saving…' : selected.currentSubjectId ? 'Change subject' : 'Enroll student' }}
+          </button>
+        </template>
+      </form>
+      <p v-if="loadingError" class="warning" role="alert">
+        {{ loadingError }} <button class="retry" type="button" @click="loadSubjects">Try again</button>
       </p>
       <p v-else-if="!loading && !subjects.length" role="status">Publish a subject in Syllabus Management to enroll students.</p>
-      <p v-if="error" class="enroll-error" role="alert">{{ error }}</p>
-      <p v-if="message" class="enroll-success" role="status">{{ message }}</p>
-    </form>
+      <p v-else-if="alreadyEnrolled && !message" class="hint">{{ selected.name }} is already enrolled in this subject.</p>
+      <p v-else-if="selected?.currentSubjectId && subject && !alreadyEnrolled" class="warning">Changing subjects will replace {{ selected.name }}’s current subject assignment.</p>
+      <p v-if="error" class="warning" role="alert">{{ error }}</p>
+      <p v-if="message" class="success" role="status">{{ message }}</p>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
-import { enrollStudent, listLearningSyllabi } from '../api/firebaseApi.js';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { Search } from '@lucide/vue';
+import { enrollStudent, listLearningSyllabi, searchEnrollmentStudents } from '../api/firebaseApi.js';
 
 const emit = defineEmits(['enrolled', 'subject-change']);
 const open = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const subjects = ref([]);
-const studentId = ref('');
+const query = ref('');
+const searching = ref(false);
+const searched = ref(false);
+const matches = ref([]);
+const more = ref(false);
+const selected = ref(null);
 const email = ref('');
 const syllabusId = ref('');
 const loadingError = ref('');
 const error = ref('');
 const message = ref('');
+const subject = computed(() => subjects.value.find(item => item.id === syllabusId.value));
+const alreadyEnrolled = computed(() => selected.value?.enrolled && syllabusId.value &&
+  selected.value.currentSubjectId === syllabusId.value);
+let request;
 watch([open, syllabusId], () => emit('subject-change', open.value ? syllabusId.value : ''));
+watch(syllabusId, () => { message.value = ''; });
+watch(query, resetSearch, { flush: 'sync' });
+onBeforeUnmount(() => request?.abort());
+
+function resetSearch() {
+  request?.abort();
+  searching.value = searched.value = more.value = false;
+  selected.value = null;
+  matches.value = [];
+  email.value = message.value = error.value = '';
+}
 
 function toggle() {
   open.value = !open.value;
   if (open.value) void loadSubjects();
+  else {
+    query.value = '';
+    resetSearch();
+  }
+}
+
+function select(student) {
+  selected.value = student;
+  email.value = query.value.includes('@') ? query.value.trim() : '';
+  error.value = message.value = '';
+}
+
+async function search() {
+  const term = query.value.trim();
+  if (term.length < 2 || saving.value) return;
+  resetSearch();
+  request = new AbortController();
+  const { signal } = request;
+  searching.value = true;
+  try {
+    const result = await searchEnrollmentStudents(term, signal);
+    if (signal.aborted) return;
+    matches.value = result.students;
+    more.value = result.more;
+    searched.value = true;
+    if (result.students.length === 1 && result.students[0].canEnroll) select(result.students[0]);
+  } catch (failure) {
+    if (!signal.aborted) error.value = failure.message || 'Search failed. Please try again.';
+  } finally {
+    if (!signal.aborted) searching.value = false;
+  }
 }
 
 async function loadSubjects() {
@@ -63,92 +145,81 @@ async function loadSubjects() {
   loadingError.value = '';
   try {
     const response = await listLearningSyllabi();
-    subjects.value = response.syllabi.filter(subject => subject.published !== false);
-    if (!subjects.value.some(subject => subject.id === syllabusId.value)) syllabusId.value = '';
+    subjects.value = response.syllabi.filter(item => item.published !== false);
+    if (!subject.value) syllabusId.value = '';
     if (subjects.value.length === 1) syllabusId.value = subjects.value[0].id;
   } catch {
     loadingError.value = 'Could not load your subjects.';
     subjects.value = [];
+    syllabusId.value = '';
   } finally {
     loading.value = false;
   }
 }
 
 async function submit() {
-  if (saving.value || loading.value || !syllabusId.value) return;
+  const student = selected.value;
+  if (!student?.canEnroll || alreadyEnrolled.value || saving.value || loading.value || !subject.value || !email.value) return;
   saving.value = true;
-  error.value = '';
-  message.value = '';
+  error.value = message.value = '';
   try {
-    const result = await enrollStudent({ studentId: studentId.value, email: email.value, syllabusId: syllabusId.value });
-    message.value = result.message;
-    studentId.value = email.value = '';
+    const result = await enrollStudent({ accountId: student.id, studentId: student.studentId, email: email.value, syllabusId: syllabusId.value });
+    Object.assign(student, { enrolled: true, instructorName: result.instructorName, currentSubjectId: syllabusId.value,
+      subjectTitle: subject.value.title });
+    message.value = student.name + ' is enrolled in ' + subject.value.title + '.';
+    email.value = '';
     emit('enrolled');
   } catch (failure) {
+    if (['ALREADY_ASSIGNED', 'EMAIL_NOT_VERIFIED'].includes(failure.code)) {
+      saving.value = false;
+      await search();
+      return;
+    }
     error.value = failure.message || 'Could not enroll the student.';
   } finally {
     saving.value = false;
   }
 }
-
 </script>
 
 <style scoped>
-.enrollment-panel { container-type: inline-size; min-width: 0; margin: 0 0 1rem; }
-.enrollment-form {
-  display: grid;
-  grid-template-columns: minmax(0, .7fr) minmax(0, 1fr) minmax(0, 1.65fr) auto;
-  gap: .75rem;
-  align-items: end;
-  margin-top: .75rem;
-  padding: .875rem;
-  border: 1px solid #27465e;
-  border-radius: .75rem;
-  background: #10283a;
+.enrollment-panel { container-type:inline-size; min-width:0; margin:0 0 1rem; }
+.enrollment-form { display:grid; gap:14px; margin-top:12px; padding:16px; border:1px solid #27465e; border-radius:12px; background:#10283a; color:#eef7ff; font-size:14px; line-height:1.45; }
+.enrollment-form * { box-sizing:border-box; min-width:0; }
+form { display:grid; gap:12px; align-items:end; grid-template-columns:minmax(0,1fr) auto; }
+.confirmation { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) auto; border-top:1px solid #29465e; padding-top:14px; }
+.confirmation label:only-child { grid-column:1/-1; }
+label, .identity, .owner { display:grid; gap:5px; }
+label { color:#c5d7e5; }
+input, select, .enroll-button { border:1px solid #36556d; border-radius:8px; color:#eef7ff; font:inherit; }
+input, select { width:100%; min-height:44px; padding:6px 10px; background:#0c1c2c; text-overflow:ellipsis; }
+.enroll-button { display:inline-flex; justify-content:center; align-items:center; gap:7px; min-height:38px; padding:6px 13px; background:#173750; color:#dff3ff; cursor:pointer; }
+.primary { min-height:44px; background:#1e5b8e; }
+.enroll-button:enabled:hover { background:#216ba2; }
+.enroll-button:disabled { opacity:.6; cursor:default; }
+:is(button, input, select):focus-visible { outline:2px solid #7dd3fc; outline-offset:2px; }
+.retry { color:inherit; font:inherit; cursor:pointer; border:0; background:none; text-decoration:underline; }
+p, ul { margin:0; padding:0; }
+ul { display:grid; gap:8px; list-style:none; }
+li { display:grid; grid-template-columns:1.25fr 1fr 1.35fr 1fr; gap:12px; align-items:center; padding:14px; border:1px solid #31506b; border-radius:10px; background:#0c1e30; }
+li.selected { border-color:#429dd2; }
+li > :last-child { justify-self:end; }
+strong, small, p { overflow-wrap:anywhere; }
+small, .hint { color:#aec3d9; font-size:13px; }
+.badges { display:flex; flex-wrap:wrap; align-items:start; gap:6px; }
+.badges span { padding:3px 8px; border-radius:6px; font-size:12px; background:#233850; color:#c4d4e5; }
+.badges .enrolled { color:#94d9ff; background:#153953; }
+.badges .verified, .success { color:#72efc0; }
+.badges .verified { background:#103d36; }
+.badges .warning, .warning { color:#ffc383; }
+.badges .warning { background:#422e20; }
+@container (max-width: 47rem) {
+  li, .confirmation { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .confirmation button { grid-column:1/-1; }
 }
-.enrollment-form label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: .375rem;
-  font-size: .875rem;
-  color: #c5d7e5;
-}
-.enrollment-form :is(input, select, .enroll-submit) {
-  box-sizing: border-box;
-  min-width: 0;
-  min-height: 2.75rem;
-}
-.enrollment-form input,
-.enrollment-form select {
-  width: 100%;
-  padding: .375rem .625rem;
-  border: 1px solid #36556d;
-  border-radius: .5rem;
-  background: #0c1c2c;
-  color: #eef7ff;
-  font: inherit;
-}
-.enrollment-form select { text-overflow: ellipsis; }
-.enroll-button {
-  min-height: 2.375rem;
-  padding: .375rem .75rem;
-  border: 1px solid #386589;
-  border-radius: .5rem;
-  background: #173750;
-  color: #dff3ff;
-  font: inherit;
-  cursor: pointer;
-}
-.enroll-submit { background: #1e5b8e; }
-.enroll-button:disabled { opacity: .55; cursor: default; }
-.enroll-retry { color: inherit; text-decoration: underline; background: none; border: 0; cursor: pointer; }
-.enrollment-form p { grid-column: 1 / -1; margin: 0; font-size: .875rem; }
-.enroll-error { color: #fca5a5; }
-.enroll-success { color: #a7ebcd; }
-@container (max-width: 52rem) {
-  .enrollment-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@container (max-width: 30rem) {
-  .enrollment-form { grid-template-columns: minmax(0, 1fr); }
+@container (max-width: 32rem) {
+  .lookup, li, .confirmation { grid-template-columns:minmax(0,1fr); }
+  li > :last-child { justify-self:stretch; }
+  .enrollment-form { padding:12px; }
 }
 </style>

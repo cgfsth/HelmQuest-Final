@@ -398,6 +398,12 @@ export async function createStudent(studentData) {
   });
 }
 
+export function searchEnrollmentStudents(query, signal) {
+  return apiFetch('/students/enrollment-search', {
+    method: 'POST', body: JSON.stringify({ query }), signal, timeoutMs: 20000
+  });
+}
+
 export function enrollStudent(enrollment) {
   return apiFetch('/students/enroll', { method: 'POST', body: JSON.stringify(enrollment), timeoutMs: 20000 });
 }
@@ -421,7 +427,7 @@ export async function finishStudentLogin(idToken, verificationToken) {
   });
   if (epoch !== sessionEpoch) throw new DOMException('Session changed.', 'AbortError');
   if (!response.sessionToken || response.student?.status !== 'active') {
-    throw new Error('Wait for your instructor to approve your enrollment.');
+    throw new Error('Ask your instructor to enroll you using your student ID and registered email.');
   }
   sessionToken = response.sessionToken;
   return response;

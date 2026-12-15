@@ -1359,10 +1359,10 @@
           <div class="pending-approval-icon">⏳</div>
           <h2 class="pending-approval-title">Enrollment Pending</h2>
           <p class="pending-approval-message">
-            Your enrollment is pending instructor approval. You'll receive access to missions once your account has been approved.
+            Give your instructor your student ID and registered email to enroll in a subject.
           </p>
           <p class="pending-approval-note">
-            Please check back later or contact your instructor for more information.
+            Sign in again after your instructor enrolls you.
           </p>
           <button type="button" class="pending-approval-logout-btn" @click="signOut">
             ⎋ Log out
@@ -12900,8 +12900,7 @@ function openAccountEmailLink() {
 }
 
 /**
- * Handle student self-signup. Records a pending account that awaits
- * instructor approval before it can sign in.
+ * A new student verifies their email before an instructor enrolls them.
  */
 async function submitStudentSignup() {
   if (authSubmitting.value) return;

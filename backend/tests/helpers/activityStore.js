@@ -22,6 +22,13 @@ export function createActivityStore(seed = {}) {
         return ref;
       },
       where: (field, operator, value) => collection(path, [...filters, [field, operator, value]], max, ordered),
+      select: (...fields) => ({
+        async get() {
+          const snapshot = await query.get();
+          return { ...snapshot, docs: snapshot.docs.map(doc => ({ id: doc.id,
+            data: () => Object.fromEntries(Object.entries(doc.data()).filter(([key]) => fields.includes(key))) })) };
+        }
+      }),
       limit: count => collection(path, filters, count, ordered),
       orderBy: () => collection(path, filters, max, true),
       get: async () => {

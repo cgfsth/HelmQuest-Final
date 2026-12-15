@@ -3,6 +3,51 @@ export const compareStudentRank = (a, b) => b.xp - a.xp || b.completed - a.compl
 
 export const normalizeStudentId = value => typeof value === 'string' ? value.trim().toUpperCase() : '';
 export const validStudentId = value => value.length > 0 && value.length <= 64 && !/[\r\n,]/.test(value);
+export const hasVerifiedEmail = student => Boolean(student.emailVerifiedAt || student.firebaseEmailVerifiedAt);
+
+// Search only on explicit instructor requests. Never send email, scores or login data in results.
+export async function searchStudentDirectory(db, term, instructorId) {
+  const key = term.toLowerCase();
+  const byEmail = key.includes('@');
+  const students = db.collection('students');
+  const query = byEmail ? students.where('email', '==', key) : students;
+  const snapshot = await query.select('name', 'studentId', 'studentid', 'instructorid', 'instructorId',
+    'enrolledSyllabusId', 'status', 'emailVerifiedAt', 'firebaseEmailVerifiedAt').get();
+  const matches = [];
+  for (const doc of snapshot.docs) {
+    const profile = doc.data();
+    const name = String(profile.name || 'Student');
+    const studentId = String(profile.studentId || profile.studentid || '');
+    const exact = studentId.toLowerCase() === key;
+    if (!byEmail && !exact && !name.toLowerCase().includes(key) && !studentId.toLowerCase().includes(key)) continue;
+    matches.push({ id: doc.id, profile, studentId, name, exact });
+  }
+  matches.sort((a, b) => Number(b.exact) - Number(a.exact) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  const lookups = new Map();
+  function lookup(collection, id) {
+    if (!id || typeof id !== 'string' || id.includes('/')) return null;
+    const path = collection + '/' + id;
+    if (!lookups.has(path)) lookups.set(path, db.collection(collection).doc(id).get().then(doc => doc.data()));
+    return lookups.get(path);
+  }
+  const results = await Promise.all(matches.slice(0, 10).map(async ({ id, profile, name, studentId }) => {
+    const owner = profile.instructorid || profile.instructorId;
+    const [instructor, subject] = await Promise.all([
+      lookup('instructor', owner), lookup('syllabi', profile.enrolledSyllabusId)
+    ]);
+    const verified = hasVerifiedEmail(profile);
+    const disabled = ['inactive', 'rejected'].includes(profile.status);
+    const enrolled = Boolean(owner && (!profile.status || profile.status === 'active'));
+    return {
+      id, name, studentId, verified, enrolled, disabled,
+      instructorName: owner ? instructor?.name || instructor?.fullName || 'Assigned instructor' : '',
+      subjectTitle: owner && subject?.instructorId === owner ? subject.title || '' : '',
+      canEnroll: verified && !disabled && !!studentId && (!owner || owner === instructorId),
+      currentSubjectId: owner === instructorId ? profile.enrolledSyllabusId || '' : ''
+    };
+  }));
+  return { students: results, more: matches.length > results.length };
+}
 
 export async function loadClassMembers(db, instructorId) {
   const students = db.collection('students');

@@ -10,7 +10,8 @@ import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/
 
 import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
-import { compareStudentRank, isEnrollmentCourse, loadClassMembers, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
+import { compareStudentRank, hasVerifiedEmail, isEnrollmentCourse, loadClassMembers, normalizeStudentId,
+  searchStudentDirectory, validStudentId } from '../services/studentClassList.js';
 import { startStudentVerification, syncStudentFirebaseVerification } from '../services/studentFirebaseAuth.js';
 
 const { db } = firebase;
@@ -139,6 +140,23 @@ router.get('/enrollments', requireMissionUser, requireClassInstructor, async (re
   }
 });
 
+const searchLimit = limitAccountAttempts({ limit: 60, windowMs: 60_000 });
+router.post('/enrollment-search', requireMissionUser, requireClassInstructor, searchLimit, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  // POST keeps typed identifiers out of URLs. A lookup is not an enrollment transaction.
+  req.activityRecorded = true;
+  const term = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+  if (term.length < 2 || term.length > 254 || (term.includes('@') && !validAccountEmail(term))) {
+    return res.status(400).json({ message: 'Enter at least two characters or a complete email address.' });
+  }
+  try {
+    res.json(await searchStudentDirectory(db, term, req.missionUser.id));
+  } catch (error) {
+    console.error('Student search failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to search student accounts. Try again.' });
+  }
+});
+
 router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, res) => {
   const actor = req.missionUser;
   const studentId = normalizeStudentId(req.body?.studentId);
@@ -158,32 +176,36 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
       const account = matching.docs[0];
       if (!account) return 'not-registered';
       const profile = account.data();
-      if (normalizeStudentId(profile.studentId) !== studentId) return 'mismatch';
+      if ((req.body.accountId !== undefined && req.body.accountId !== account.id) ||
+          normalizeStudentId(String(profile.studentId || profile.studentid || '')) !== studentId) return 'mismatch';
+      if (!hasVerifiedEmail(profile)) return 'unverified';
       const assignedInstructor = profile.instructorid || profile.instructorId;
       if (assignedInstructor && assignedInstructor !== actor.id) return 'conflict';
       if (['inactive', 'rejected'].includes(profile.status)) return 'disabled';
-      const active = profile.emailVerifiedAt !== null;
-      const status = active ? 'active' : 'pending';
-      const result = active ? 'enrolled' : 'waiting';
-      if (profile.instructorid === actor.id && profile.enrolledSyllabusId === syllabusId && profile.status === status) return result;
+      if (assignedInstructor === actor.id && profile.enrolledSyllabusId === syllabusId && profile.status === 'active') return 'enrolled';
       transaction.update(account.ref, { instructorid: actor.id, enrolledSyllabusId: syllabusId,
-        status, ...(active && { approvedBy: actor.id, approvedAt: new Date() }) });
+        status: 'active', approvedBy: actor.id, approvedAt: new Date() });
       writeActivity(db, transaction, {
         actor, action: 'Enroll student', module: 'Enrollment', targetId: account.id,
-        description: 'Assigned a student to ' + course.title + '.', status: active ? 'Approved' : 'Pending',
-        notifications: active ? [{ recipient: { role: 'student', id: account.id },
-          title: 'Enrollment approved', message: 'You are enrolled in ' + course.title + '.' }] : []
+        description: 'Assigned a student to ' + course.title + '.', status: 'Approved',
+        notifications: [
+          { recipient: { role: 'student', id: account.id }, title: 'Enrollment approved',
+            message: 'You are enrolled in ' + course.title + '.' },
+          { recipient: { role: 'instructor', id: actor.id }, title: 'Enrollment completed',
+            message: (profile.name || 'A student') + ' is enrolled in ' + course.title + '.' }
+        ]
       });
-      return result;
+      return 'enrolled';
     });
     if (result === 'course-missing') return res.status(404).json({ message: 'Choose one of your published subjects.' });
     if (result === 'not-registered') return res.status(404).json({ message: 'Ask the student to register in HelmQuest first. Then enter the email they registered with.' });
     if (result === 'mismatch') return res.status(409).json({ message: 'The student ID and email do not match.' });
-    if (result === 'conflict') return res.status(409).json({ message: 'This student already belongs to another instructor.' });
+    if (result === 'unverified') return res.status(409).json({ code: 'EMAIL_NOT_VERIFIED',
+      message: 'This student must verify their email in HelmQuest before enrollment.' });
+    if (result === 'conflict') return res.status(409).json({ code: 'ALREADY_ASSIGNED', message: 'This student already belongs to another instructor.' });
     if (result === 'disabled') return res.status(409).json({ message: 'Ask the administrator to review this student account.' });
     req.activityRecorded = true;
-    res.json({ message: result === 'enrolled' ? 'Student enrolled in the subject.' :
-      'Enrollment saved. The student will get access after verifying their email.' });
+    res.json({ message: 'Student enrolled in the subject.', instructorName: actor.name || actor.fullName || 'Your class' });
   } catch (error) {
     console.error('Student enrollment failed:', error.code || error.name);
     res.status(503).json({ message: 'Unable to enroll the student. Please try again.' });
@@ -233,7 +255,7 @@ async function decideEnrollment(req, res, approved) {
       const instructorId = student.instructorid || student.instructorId;
       if (actor.role === 'instructor' && instructorId !== actor.id) return null;
       if (student.status !== 'pending') return false;
-      if (student.emailVerifiedAt === null) return 'unverified';
+      if (!hasVerifiedEmail(student)) return 'unverified';
       const status = approved ? 'active' : 'rejected';
       const update = approved ? { status, approvedBy: actor.id, approvedAt: new Date() } : { status };
       transaction.update(ref, update);
@@ -362,7 +384,7 @@ router.put('/:id', requireMissionUser, requireStudentManager, async (req, res) =
     if (email && normalizeAccountEmail(email) !== normalizeAccountEmail(student.email)) {
       return res.status(400).json({ message: 'The registered email cannot be changed here.' });
     }
-    if (status && student.emailVerifiedAt === null) return res.status(409).json({ message: 'Wait for the student to verify their email.' });
+    if (status === 'active' && !hasVerifiedEmail(student)) return res.status(409).json({ message: 'Wait for the student to verify their email.' });
     const update = {};
     if (typeof name === 'string' && name.trim()) update.name = name.trim();
     if (typeof studentId === 'string' && studentId.trim()) update.studentId = studentId.trim();
@@ -477,7 +499,7 @@ router.post('/session', verificationLimit, async (req, res) => {
     if (!profile) return res.status(401).json(signInAgain);
     if (profile.status !== 'active') {
       return res.status(403).json(profile.status === 'pending'
-        ? { code: 'ENROLLMENT_PENDING', message: 'Your email is verified. Wait for your instructor to approve your enrollment.' }
+        ? { code: 'ENROLLMENT_PENDING', message: 'Email verified. Give your instructor your student ID and registered email so they can enroll you in a subject. Sign in again after enrollment.' }
         : { message: 'Account disabled. Contact your instructor.' });
     }
     const settings = await loadRankSettings();

@@ -6,6 +6,7 @@ import { requireAdmin } from '../middleware/requireAdmin.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
 import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail } from '../services/accountSecurity.js';
 import { writeActivity } from '../services/activity.js';
+import { hasVerifiedEmail } from '../services/studentClassList.js';
 import {
   loadAdminInstructors,
   loadAdminStats,
@@ -321,6 +322,9 @@ router.put('/students/:id/transfer', async (req, res) => {
       });
     }
     
+    if (!hasVerifiedEmail(studentDoc.data())) {
+      return res.status(409).json({ message: 'The student must verify their email before instructor assignment.' });
+    }
     const oldInstructorId = studentDoc.data().instructorid ?? studentDoc.data().instructorId ?? null;
     
     await studentRef.update({

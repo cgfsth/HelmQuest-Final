@@ -1,14 +1,14 @@
 <template>
   <section class="auth-form" :aria-busy="busy">
-    <p class="instructions">
-      Open the verification link sent to <strong>{{ email }}</strong>. Then return here to check your email.
+    <p v-if="!verified" class="instructions">
+      Open the link sent to <strong>{{ email }}</strong>. Return here and select “I've Verified My Email” to finish verification.
     </p>
     <p v-if="status" class="auth-success" role="status">{{ status }}</p>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
     <button class="auth-signin-btn" type="button" :disabled="busy" @click="check">
-      {{ checking ? 'Checking…' : "I've Verified My Email" }}
+      {{ checking ? 'Checking…' : verified ? 'Check enrollment' : "I've Verified My Email" }}
     </button>
-    <button class="auth-mode-link" type="button" :disabled="busy || secondsLeft > 0 || verified" @click="send">
+    <button v-if="!verified" class="auth-mode-link" type="button" :disabled="busy || secondsLeft > 0" @click="send">
       {{ secondsLeft ? `Resend Verification Email (${secondsLeft}s)` : 'Resend Verification Email' }}
     </button>
     <button class="auth-mode-link" type="button" :disabled="busy" @click="$emit('back')">Back to sign in</button>
