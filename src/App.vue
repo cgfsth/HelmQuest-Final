@@ -937,7 +937,7 @@
         <header class="instructor-console-header">
           <div class="instructor-console-intro">
             <h1 class="instructor-brand-tab">
-              <span v-if="instructorTab === 'overview'">📊 Dashboard Overview</span>
+              <span v-if="instructorTab === 'overview'">Dashboard Overview</span>
               <span v-else-if="instructorTab === 'students'">👥 Student Management</span>
               <span v-else-if="instructorTab === 'quizzes'">📝 Quiz Management</span>
               <span v-else-if="instructorTab === 'leaderboards'">🏆 Leaderboards</span>
@@ -971,109 +971,11 @@
         <StudentSettings v-if="instructorTab === 'settings'" :key="currentUser.id" :current-user="currentUser" account-role="instructor" />
 
         <section v-show="instructorTab === 'overview'" class="instructor-overview" aria-label="Class overview">
-          <div class="overview-toolbar">
-            <span>Class Summary</span>
-            <button type="button" class="overview-action" @click="fetchInstructorOverview" :disabled="instructorOverviewLoading">
-              {{ instructorOverviewLoading ? 'Refreshing...' : 'Refresh' }}
-            </button>
-          </div>
-          <p v-if="instructorOverviewError" class="overview-error" role="alert">{{ instructorOverviewError }}</p>
-          <p v-if="instructorOverviewLoading && !instructorOverview" class="overview-empty" role="status">Loading class progress...</p>
-          <template v-if="instructorOverview">
-            <div class="dashboard-stats-cards">
-              <article class="dashboard-stat-card dashboard-stat-card--blue">
-                <div class="dashboard-stat-icon">👥</div>
-                <div class="dashboard-stat-content">
-                  <strong class="dashboard-stat-number">{{ instructorOverview.totalStudents }}</strong>
-                  <span class="dashboard-stat-label">Total Students</span>
-                  <span class="dashboard-stat-desc">Enrolled in your class</span>
-                </div>
-              </article>
-              <article class="dashboard-stat-card dashboard-stat-card--green">
-                <div class="dashboard-stat-icon">✓</div>
-                <div class="dashboard-stat-content">
-                  <strong class="dashboard-stat-number">{{ instructorOverview.studentsPassed }}</strong>
-                  <span class="dashboard-stat-label">Students Passed</span>
-                  <span class="dashboard-stat-desc">At least one mission passed</span>
-                </div>
-              </article>
-              <article class="dashboard-stat-card dashboard-stat-card--purple">
-                <div class="dashboard-stat-icon">↻</div>
-                <div class="dashboard-stat-content">
-                  <strong class="dashboard-stat-number">{{ instructorOverview.studentsNeedingRetry }}</strong>
-                  <span class="dashboard-stat-label">Needs Retry</span>
-                  <span class="dashboard-stat-desc">Students with failed missions</span>
-                </div>
-              </article>
-              <article class="dashboard-stat-card dashboard-stat-card--cyan">
-                <div class="dashboard-stat-icon">⚓</div>
-                <div class="dashboard-stat-content">
-                  <strong class="dashboard-stat-number">{{ instructorOverview.completionRate }}%</strong>
-                  <span class="dashboard-stat-label">Completion Rate</span>
-                  <span class="dashboard-stat-desc">Across students and missions</span>
-                </div>
-              </article>
-            </div>
-            <div class="dashboard-main-section">
-              <section class="dashboard-panel">
-                <h2 class="dashboard-panel-title">Mission Progress</h2>
-                <div class="dashboard-progress-main">
-                  <div class="dashboard-progress-header">
-                    <span class="dashboard-progress-label">{{ instructorOverview.completed }} / {{ instructorOverview.totalPossibleCompletions }} student mission completions</span>
-                    <span class="dashboard-progress-percent">{{ instructorOverview.completionRate }}%</span>
-                  </div>
-                  <div class="dashboard-progress-bar" role="progressbar" aria-label="Class mission completion" :aria-valuenow="instructorOverview.completionRate" aria-valuemin="0" aria-valuemax="100">
-                    <div class="dashboard-progress-fill" :style="{ width: instructorOverview.completionRate + '%' }"></div>
-                  </div>
-                </div>
-                <div class="dashboard-mission-cards">
-                  <article v-for="mission in instructorOverview.missionProgress" :key="mission.id" class="dashboard-mission-card">
-                    <div class="dashboard-mission-header">
-                      <span class="dashboard-mission-name" :title="mission.name">{{ mission.name }}</span>
-                      <span class="dashboard-mission-percent">{{ mission.percentage }}%</span>
-                    </div>
-                    <p class="overview-mission-count">{{ mission.passed }} / {{ mission.total }} students passed</p>
-                    <div class="dashboard-mission-bar" role="progressbar" :aria-label="mission.name" :aria-valuenow="mission.percentage" aria-valuemin="0" aria-valuemax="100">
-                      <div class="dashboard-mission-fill dashboard-mission-fill--cyan" :style="{ width: mission.percentage + '%' }"></div>
-                    </div>
-                  </article>
-                </div>
-                <p v-if="!instructorOverview.missionProgress.length" class="overview-empty">Add a mission to start tracking class progress.</p>
-              </section>
-              <div class="overview-detail-grid">
-                <section class="dashboard-panel">
-                  <div class="overview-panel-heading">
-                    <h2 class="dashboard-panel-title">Needs Attention</h2>
-                    <button type="button" class="overview-action" @click="selectInstructorTab('students')">View Students</button>
-                  </div>
-                  <ul v-if="instructorOverview.attention.length" class="overview-results">
-                    <li v-for="student in instructorOverview.attention" :key="student.id" class="overview-result-row">
-                      <div class="overview-result-info">
-                        <strong>{{ student.name }}</strong>
-                        <span>{{ student.status === 'retry' ? student.failedMissions + (student.failedMissions === 1 ? ' mission needs retry' : ' missions need retry') : 'No mission attempts yet' }}</span>
-                      </div>
-                      <span class="overview-status" :class="{ 'overview-status--retry': student.status === 'retry' }">{{ student.status === 'retry' ? 'Retry' : 'Not started' }}</span>
-                    </li>
-                  </ul>
-                  <p v-else class="overview-empty">{{ instructorOverview.totalStudents ? 'No students need attention right now.' : 'No enrolled students yet.' }}</p>
-                  <p v-if="instructorOverview.attentionTotal > 5" class="overview-empty">Showing 5 of {{ instructorOverview.attentionTotal }} students.</p>
-                </section>
-                <section class="dashboard-panel">
-                  <h2 class="dashboard-panel-title">Recent Results</h2>
-                  <ul v-if="instructorOverview.recentResults.length" class="overview-results">
-                    <li v-for="result in instructorOverview.recentResults" :key="result.type + result.id" class="overview-result-row">
-                      <div class="overview-result-info">
-                        <strong>{{ result.studentName }}</strong>
-                        <span>{{ result.type }} · {{ result.title }}</span>
-                      </div>
-                      <span class="overview-status" :class="result.passed ? 'overview-status--passed' : 'overview-status--retry'">{{ result.score }}% · {{ result.passed ? 'Pass' : 'Fail' }}</span>
-                    </li>
-                  </ul>
-                  <p v-else class="overview-empty">Mission and quiz results will appear here.</p>
-                </section>
-              </div>
-            </div>
-          </template>
+          <InstructorAnalytics v-if="instructorTab === 'overview'" :overview="instructorOverview"
+            :subject="overviewSubject" :error="instructorOverviewError" :loading="instructorOverviewLoading"
+            @refresh="fetchInstructorOverview" @subject="changeOverviewSubject"
+            @records="openStudentDetail" @students="selectInstructorTab('students')"
+            @leaderboard="leaderboardTab = 'myclass'; selectInstructorTab('leaderboards')" />
         </section>
         <!-- Pending Approvals -->
         <section v-show="instructorTab === 'students' && pendingStudentSignups.length" class="instructor-panel instructor-pending-panel">
@@ -1160,26 +1062,31 @@
             <button
               class="leaderboard-tab"
               :class="{ 'leaderboard-tab--active': leaderboardTab === 'myclass' }"
-              @click="leaderboardTab = 'myclass'; fetchLeaderboardData();"
+              @click="leaderboardTab = 'myclass'"
             >
               👥 My Class
             </button>
             <button
               class="leaderboard-tab"
               :class="{ 'leaderboard-tab--active': leaderboardTab === 'global' }"
-              @click="leaderboardTab = 'global'; fetchLeaderboardData();"
+              @click="leaderboardTab = 'global'"
             >
               🌍 All Students
             </button>
           </div>
 
+          <div v-if="leaderboardError" class="leaderboard-feedback" role="alert">
+            {{ leaderboardError }}
+            <button type="button" class="overview-action" @click="fetchLeaderboardData">Try again</button>
+          </div>
+          <p v-else-if="leaderboardMessage" class="leaderboard-feedback" role="status">{{ leaderboardMessage }}</p>
           <!-- My Class Leaderboard -->
-          <div v-show="leaderboardTab === 'myclass'" class="leaderboard-card glass-card">
+          <div v-else-if="leaderboardTab === 'myclass'" class="leaderboard-card glass-card">
             <h3 class="leaderboard-card-title">My Class Rankings</h3>
             <p class="leaderboard-card-subtitle">Students under {{ currentInstructorName }}</p>
             <div class="leaderboard-list">
               <div class="leaderboard-item leaderboard-header-row">
-                <span class="leaderboard-rank">Rank</span>
+                <span class="leaderboard-rank">Place</span>
                 <span class="leaderboard-name">Student</span>
                 <span class="leaderboard-stat">Rank</span>
                 <span class="leaderboard-stat">Total XP</span>
@@ -1199,12 +1106,12 @@
           </div>
 
           <!-- Global Leaderboard -->
-          <div v-show="leaderboardTab === 'global'" class="leaderboard-card glass-card">
+          <div v-else class="leaderboard-card glass-card">
             <h3 class="leaderboard-card-title">Global Rankings</h3>
             <p class="leaderboard-card-subtitle">All students across all instructors</p>
             <div class="leaderboard-list">
               <div class="leaderboard-item leaderboard-header-row">
-                <span class="leaderboard-rank">Rank</span>
+                <span class="leaderboard-rank">Place</span>
                 <span class="leaderboard-name">Student</span>
                 <span class="leaderboard-stat">Rank</span>
                 <span class="leaderboard-stat">Total XP</span>
@@ -1216,7 +1123,10 @@
                   <span v-else-if="index === 2" class="rank-medal">🥉</span>
                   <span v-else class="rank-number">{{ index + 1 }}</span>
                 </span>
-                <span class="leaderboard-name">{{ student.name }}</span>
+                <span class="leaderboard-name leaderboard-global-name">
+                  {{ student.name }}
+                  <small v-if="student.instructor">{{ student.instructor }}</small>
+                </span>
                 <span class="leaderboard-stat">{{ student.rank }}</span>
                 <span class="leaderboard-stat">{{ student.xp }} XP</span>
               </div>
@@ -1826,13 +1736,18 @@
             </button>
           </div>
 
+          <div v-if="leaderboardError" class="leaderboard-feedback" role="alert">
+            {{ leaderboardError }}
+            <button type="button" class="overview-action" @click="fetchLeaderboardData">Try again</button>
+          </div>
+          <p v-else-if="leaderboardMessage" class="leaderboard-feedback" role="status">{{ leaderboardMessage }}</p>
           <!-- My Class Leaderboard -->
-          <div v-show="leaderboardTab === 'myclass'" class="leaderboard-card glass-card">
+          <div v-else-if="leaderboardTab === 'myclass'" class="leaderboard-card glass-card">
             <h3 class="leaderboard-card-title">My Class Rankings</h3>
             <p class="leaderboard-card-subtitle">Students under {{ currentInstructorName }}</p>
             <div class="leaderboard-list">
               <div class="leaderboard-item leaderboard-header-row">
-                <span class="leaderboard-rank">Rank</span>
+                <span class="leaderboard-rank">Place</span>
                 <span class="leaderboard-name">Student</span>
                 <span class="leaderboard-stat">Rank</span>
                 <span class="leaderboard-stat">Total XP</span>
@@ -1855,7 +1770,7 @@
           </div>
 
           <!-- Global Leaderboard -->
-          <div v-show="leaderboardTab === 'global'" class="leaderboard-card glass-card">
+          <div v-else class="leaderboard-card glass-card">
             <h3 class="leaderboard-card-title">Global Rankings</h3>
             <p class="leaderboard-card-subtitle">All students across all instructors</p>
             
@@ -1870,7 +1785,7 @@
 
             <div class="leaderboard-list">
               <div class="leaderboard-item leaderboard-header-row">
-                <span class="leaderboard-rank">Rank</span>
+                <span class="leaderboard-rank">Place</span>
                 <span class="leaderboard-name">Student</span>
                 <span class="leaderboard-stat">Rank</span>
                 <span class="leaderboard-stat">Total XP</span>
@@ -3479,10 +3394,12 @@ import { addBigBoatLights, disposeBigBoatLights, updateBigBoatLightPools, syncBi
 import { loadHarborDocks, disposeHarborDockGroup, resolveDockCollision, getActiveDockColliders, getActiveHarborDockBerth } from './helpers/harborDocks.js';
 import { setHarborPoleLightsVisible } from './helpers/harborPoleLights.js';
 import * as firebaseApi from './api/firebaseApi.js';
+import { useLeaderboard } from './helpers/useLeaderboard.js';
 import NotificationInbox from './components/NotificationInbox.vue';
 import AuthEmailFlow from './components/AuthEmailFlow.vue';
 import StudentEmailVerification from './components/StudentEmailVerification.vue';
 import InstructorEnrollment from './components/InstructorEnrollment.vue';
+import InstructorAnalytics from './components/InstructorAnalytics.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
 import { uniqueTrainingRecords, trainingRecordDate } from '../shared/trainingRecords.js';
 import { canViewMission, canManageMission, missionOwner } from '../shared/missionAccess.js';
@@ -4582,15 +4499,9 @@ function selectInstructorTab(tab) {
   instructorTab.value = ['missions', 'quizzes'].includes(tab) ? 'materials' : tab;
   // The Students-tab watcher loads enrolled and pending accounts together.
   
-  // Load recent activities when opening the overview tab
-  if (tab === 'overview') {
-    fetchInstructorRecentActivities();
-  }
-  
   // Load leaderboard data when opening leaderboards tab
   if (tab === 'leaderboards') {
     fetchLeaderboardData();
-    fetchInstructorRecentActivities();
   }
   
   maybeAutoCollapseSidebar();
@@ -4849,7 +4760,8 @@ let spawnedFishHandles = [];
 
 // Student hub active tab (sidebar navigation)
 const hubTab = ref('overview');
-const leaderboardTab = ref('myclass'); // Tab within leaderboards: 'myclass' or 'global'
+const { leaderboardTab, leaderboardError, leaderboardMessage, myClassLeaderboard, globalLeaderboard,
+  currentInstructorName, currentUserGlobalRank, fetchLeaderboardData } = useLeaderboard(currentUser, userRole, firebaseApi.getLeaderboard);
 
 // Instructor console active tab (sidebar navigation)
 const instructorTab = ref('overview');
@@ -5407,11 +5319,6 @@ const demoStudent = ref({
   xpNextAt: deriveProgression(0).xpProgress.nextAt
 });
 
-// Leaderboard data from Firestore
-const myClassStudents = ref([]);
-const allStudentsGlobal = ref([]);
-const instructorsMap = ref(new Map());
-const instructorRecentActivities = ref([]); // Recent activities for instructor's students only
 
 // Save individual mission score to Firestore
 async function saveMissionScoreToFirestore({ studentId, missionId, missionTitle, score, passed, completedAt, scores, completion, encounter }) {
@@ -5468,13 +5375,9 @@ async function refreshCurrentUser() {
   try {
     if (!currentUser.value?.id) return;
     
-    const response = await fetch(`${API_BASE_URL}/students/${currentUser.value.id}`);
-    if (!response.ok) {
-      console.error('Failed to refresh user data');
-      return;
-    }
-    
-    const data = await response.json();
+    const studentId = currentUser.value.id;
+    const data = await firebaseApi.getStudent(studentId);
+    if (currentUser.value?.id !== studentId) return;
     if (data.student) {
       // Update current user with fresh Firestore data
       currentUser.value = {
@@ -5493,104 +5396,6 @@ async function refreshCurrentUser() {
   }
 }
 
-// Fetch leaderboard data from API
-async function fetchLeaderboardData() {
-  try {
-    const currentStudentInstructorId = currentUser.value?.instructorid;
-    
-    // Fetch students in my class (same instructor)
-    if (currentStudentInstructorId) {
-      const myClassResponse = await fetch(`${API_BASE_URL}/students?instructorId=${currentStudentInstructorId}`);
-      const myClassData = await myClassResponse.json();
-      myClassStudents.value = myClassData.students || [];
-      
-      // Fetch total XP for each student in my class
-      for (const student of myClassStudents.value) {
-        student.rankXp = studentTotalXp(student);
-        try {
-          const xpResponse = await fetch(`${API_BASE_URL}/mission-scores/student/${student.id}/total-xp`);
-          if (xpResponse.ok) {
-            const xpData = await xpResponse.json();
-            student.xp = xpData.totalXp || 0;
-            student.completed = xpData.missionsCompleted || 0;
-          }
-        } catch (err) {
-          console.warn(`Failed to fetch XP for student ${student.id}:`, err);
-        }
-      }
-    } else {
-      myClassStudents.value = [];
-    }
-    
-    // Fetch all students (global)
-    const globalResponse = await fetch(`${API_BASE_URL}/students`);
-    const globalData = await globalResponse.json();
-    allStudentsGlobal.value = globalData.students || [];
-    if (globalData.rankSettings) {
-      progressData.value.courseSettings = { ...progressData.value.courseSettings, ...globalData.rankSettings };
-    }
-    
-    // Fetch total XP for each student globally
-    for (const student of allStudentsGlobal.value) {
-      student.rankXp = studentTotalXp(student);
-      try {
-        const xpResponse = await fetch(`${API_BASE_URL}/mission-scores/student/${student.id}/total-xp`);
-        if (xpResponse.ok) {
-          const xpData = await xpResponse.json();
-          student.xp = xpData.totalXp || 0;
-          student.completed = xpData.missionsCompleted || 0;
-        }
-      } catch (err) {
-        console.warn(`Failed to fetch XP for student ${student.id}:`, err);
-      }
-    }
-    
-    // Fetch instructors to get their names
-    const instructorsResponse = await fetch(`${API_BASE_URL}/instructors`);
-    const instructorsData = await instructorsResponse.json();
-    const instructorsList = instructorsData.instructors || [];
-    
-    // Create a map of instructorId -> instructor name
-    const map = new Map();
-    instructorsList.forEach(inst => {
-      map.set(inst.id, inst.name || 'Unknown Instructor');
-    });
-    instructorsMap.value = map;
-    
-  } catch (error) {
-    console.error('Error fetching leaderboard data:', error);
-  }
-}
-
-// Fetch recent activities for instructor's students only
-async function fetchInstructorRecentActivities() {
-  try {
-    const currentInstructorId = currentUser.value?.id;
-    
-    if (!currentInstructorId) {
-      console.warn('⚠️ No instructor ID found');
-      instructorRecentActivities.value = [];
-      return;
-    }
-    
-    console.log(`📊 Fetching recent activities for instructor: ${currentInstructorId}`);
-    
-    const response = await fetch(`${API_BASE_URL}/mission-scores/instructor/${currentInstructorId}/recent?limit=10`);
-    
-    if (!response.ok) {
-      throw new Error(`Failed to fetch instructor activities: ${response.statusText}`);
-    }
-    
-    const data = await response.json();
-    instructorRecentActivities.value = data.activities || [];
-    
-    console.log(`✅ Loaded ${instructorRecentActivities.value.length} recent activities`);
-  } catch (error) {
-    console.error('Error fetching instructor recent activities:', error);
-    instructorRecentActivities.value = [];
-  }
-}
-
 /**
  * Calculate cross-track deviation (perpendicular distance from ideal route)
  * This measures how far the boat has deviated from the straight line to the waypoint
@@ -5605,31 +5410,6 @@ function calculateCrossTrackDeviation(boatX, boatZ, waypoint) {
   const baseline = trainingStepBaseline.value;
   return crossTrackDistance({ x: boatX, z: boatZ },
     baseline && { x: baseline.boatX, z: baseline.boatZ }, zone);
-}
-
-// Calculate average quiz score for a student
-function calculateStudentQuizAverage(studentId) {
-  try {
-    // Try to get quiz results from localStorage
-    const storageKey = `boat_sim_progress_${studentId}`;
-    const studentData = localStorage.getItem(storageKey);
-    
-    if (!studentData) return 0;
-    
-    const parsed = JSON.parse(studentData);
-    const quizResults = parsed.quizResults || [];
-    
-    if (quizResults.length === 0) return 0;
-    
-    // Calculate average from all quiz results
-    const totalScore = quizResults.reduce((sum, result) => sum + (result.score || 0), 0);
-    const avgScore = Math.round(totalScore / quizResults.length);
-    
-    return avgScore;
-  } catch (error) {
-    console.error(`Error calculating quiz average for student ${studentId}:`, error);
-    return 0;
-  }
 }
 
 // Calculate average mission score for a student and update Firestore
@@ -5683,86 +5463,6 @@ async function calculateAndUpdateMissionScores(studentId) {
     return null;
   }
 }
-
-// Current instructor name for display
-const currentInstructorName = computed(() => {
-  const instructorId = currentUser.value?.instructorid;
-  if (!instructorId) return 'Unknown Instructor';
-  return instructorsMap.value.get(instructorId) || 'Unknown Instructor';
-});
-
-// My Class Leaderboard - Students under same instructor
-const myClassLeaderboard = computed(() => {
-  return myClassStudents.value
-    .filter(s => s.status === 'active')
-    .map(s => {
-      const missionAvg = s.averageScore || 0;
-      const quizAvg = calculateStudentQuizAverage(s.id);
-      const combinedAvg = quizAvg > 0 ? Math.round((missionAvg + quizAvg) / 2) : missionAvg;
-      
-      return {
-        id: s.id,
-        name: s.name,
-        xp: s.xp || 0,
-        rank: deriveProgression(s.rankXp ?? studentTotalXp(s), progressData.value.courseSettings).rank.name,
-        missionsCompleted: s.completed || 0,
-        avgScore: combinedAvg,
-        missionAvg: missionAvg,
-        quizAvg: quizAvg,
-        instructor: instructorsMap.value.get(s.instructorid) || 'Unknown'
-      };
-    })
-    .sort((a, b) => {
-      // Sort by XP (descending), then by missions completed (descending) as tiebreaker
-      if (b.xp !== a.xp) return b.xp - a.xp;
-      return b.missionsCompleted - a.missionsCompleted;
-    });
-});
-
-// Global Leaderboard - All students from all instructors
-const globalLeaderboard = computed(() => {
-  return allStudentsGlobal.value
-    .filter(s => s.status === 'active')
-    .map(s => {
-      const missionAvg = s.averageScore || 0;
-      const quizAvg = calculateStudentQuizAverage(s.id);
-      const combinedAvg = quizAvg > 0 ? Math.round((missionAvg + quizAvg) / 2) : missionAvg;
-      
-      return {
-        id: s.id,
-        name: s.name,
-        xp: s.xp || 0,
-        rank: deriveProgression(s.rankXp ?? studentTotalXp(s), progressData.value.courseSettings).rank.name,
-        missionsCompleted: s.completed || 0,
-        avgScore: combinedAvg,
-        missionAvg: missionAvg,
-        quizAvg: quizAvg,
-        instructor: instructorsMap.value.get(s.instructorid) || 'Unknown'
-      };
-    })
-    .sort((a, b) => {
-      // Sort by XP (descending), then by missions completed (descending) as tiebreaker
-      if (b.xp !== a.xp) return b.xp - a.xp;
-      return b.missionsCompleted - a.missionsCompleted;
-    });
-});
-
-// Current user's global rank information
-const currentUserGlobalRank = computed(() => {
-  const currentStudentId = currentUser.value?.id;
-  if (!currentStudentId) return null;
-  
-  const global = globalLeaderboard.value;
-  const index = global.findIndex(s => s.id === currentStudentId);
-  
-  if (index === -1) return null;
-  
-  return {
-    rank: index + 1,
-    xp: global[index].xp,
-    avgScore: global[index].avgScore
-  };
-});
 
 const studentBadgeList = computed(() => {
   const studentId = currentUser.value?.id;
@@ -5967,6 +5667,11 @@ const enrichedInstructorStudents = computed(() => {
 
 // The instructor overview always uses one read-only backend summary.
 const instructorOverview = ref(null);
+const overviewSubject = ref('');
+function changeOverviewSubject(subject) {
+  overviewSubject.value = subject;
+  return fetchInstructorOverview();
+}
 const instructorOverviewLoading = ref(false);
 const instructorOverviewError = ref('');
 let instructorOverviewRequest = 0;
@@ -5982,7 +5687,7 @@ async function fetchInstructorOverview() {
   instructorOverviewLoading.value = true;
   instructorOverviewError.value = '';
   try {
-    const overview = await firebaseApi.getInstructorOverview(instructorId);
+    const overview = await firebaseApi.getInstructorOverview(instructorId, overviewSubject.value);
     if (requestId === instructorOverviewRequest && currentUser.value?.id === instructorId && userRole.value === 'instructor') {
       instructorOverview.value = overview;
     }
@@ -6000,6 +5705,7 @@ watch([() => currentUser.value?.id, userRole, activeScreen, instructorTab],
   ([instructorId, role, screen, tab], [previousId, previousRole] = []) => {
   if (instructorId !== previousId || role !== previousRole) {
     instructorOverviewRequest++;
+    overviewSubject.value = '';
     instructorOverview.value = null;
     instructorOverviewLoading.value = false;
     instructorOverviewError.value = '';
@@ -6031,16 +5737,6 @@ const enhancedStudentRecords = computed(() => {
   });
 });
 
-const instructorRecentSessions = computed(() => {
-  // Use Firestore data instead of localStorage
-  return instructorRecentActivities.value.map(activity => ({
-    id: activity.id,
-    studentName: activity.studentName,
-    mission: activity.missionTitle,
-    score: activity.score,
-    passed: activity.passed
-  }));
-});
 const instructorStats = computed(() => buildInstructorStats(progressData.value));
 const adminInstructors = computed(() => getInstructorsWithStudents(progressData.value));
 
@@ -13452,7 +13148,7 @@ async function proceedWithAuthentication(user) {
       name: user.name, 
       email: user.email, 
       studentId: user.studentId,
-      instructorid: user.instructorid, // IMPORTANT: Must include instructorid for leaderboard filtering
+      instructorid: user.instructorid || user.instructorId,
       enrolledSyllabusId: user.enrolledSyllabusId,
       status: user.status,
       xp: user.xp,
@@ -13484,12 +13180,6 @@ async function proceedWithAuthentication(user) {
     if (user.role === 'student') {
       // The login response already contains the current XP, rank and badges.
       await applyStoredStudentProgress({ freshProfile: !!user.rankSettings });
-    } else if (user.role === 'instructor') {
-      // Each instructor tab loads its own class-scoped data when it becomes visible.
-      if (user.role === 'instructor') {
-        // Fetch instructor's recent activities on login
-        fetchInstructorRecentActivities();
-      }
     }
 
     // Navigate to appropriate dashboard
@@ -18930,6 +18620,17 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   margin-left: 8px;
 }
 
+.leaderboard-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 0;
+  color: #cbd5e1;
+}
+.leaderboard-name.leaderboard-global-name { flex-direction: column; align-items: flex-start; gap: 4px; }
+.leaderboard-global-name small { color: #94a3b8; font-weight: 400; }
+
 .leaderboard-list {
   display: flex;
   flex-direction: column;
@@ -18995,6 +18696,8 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 }
 
 .leaderboard-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: #f8fafc;
   display: flex;
@@ -19034,13 +18737,12 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   }
   
   .leaderboard-item {
-    grid-template-columns: 50px minmax(0, 1fr) 80px;
-    gap: 12px;
+    grid-template-columns: 40px minmax(0, 1fr) minmax(54px, 22%) 52px;
+    gap: 6px;
+    padding: 12px 6px;
   }
-  
-  .leaderboard-stat:nth-child(4) {
-    display: none;
-  }
+  .leaderboard-header-row, .leaderboard-stat { font-size: .75rem; letter-spacing: 0; overflow-wrap: anywhere; }
+  .leaderboard-card { padding: 12px; }
   
   .instructor-badge {
     display: none;
@@ -20852,24 +20554,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   min-width: 0;
 }
 
-.overview-toolbar,
-.overview-panel-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.overview-toolbar {
-  color: #94a3b8;
-  font-size: 0.85rem;
-}
-
-.overview-panel-heading .dashboard-panel-title {
-  margin: 0;
-}
-
 .overview-action {
   border: 1px solid rgba(56, 189, 248, 0.3);
   border-radius: 7px;
@@ -20896,424 +20580,11 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   font-size: 0.85rem;
 }
 
-.overview-empty,
-.overview-mission-count {
+.overview-empty {
   margin: 8px 0;
   color: #94a3b8;
   font-size: 0.78rem;
   line-height: 1.5;
-}
-
-.instructor-overview .dashboard-stat-card {
-  min-height: 96px;
-  box-sizing: border-box;
-  align-items: center;
-  padding: 14px;
-  gap: 10px;
-  min-width: 0;
-}
-
-.instructor-overview .dashboard-stat-icon {
-  width: 32px;
-  height: 32px;
-  font-size: 16px;
-}
-
-.instructor-overview .dashboard-mission-cards {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-}
-
-.overview-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.overview-results {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.overview-result-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px;
-  background: rgba(30, 41, 59, 0.35);
-  border: 1px solid rgba(51, 65, 85, 0.35);
-  border-radius: 8px;
-}
-
-.overview-result-info {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.overview-result-info strong {
-  color: #e2e8f0;
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.overview-result-info span {
-  color: #94a3b8;
-  font-size: 0.73rem;
-  line-height: 1.4;
-}
-
-.overview-status {
-  flex-shrink: 0;
-  padding: 4px 7px;
-  border-radius: 5px;
-  background: rgba(148, 163, 184, 0.08);
-  color: #94a3b8;
-  font-size: 0.68rem;
-  white-space: nowrap;
-}
-
-.overview-status--retry {
-  background: rgba(251, 146, 60, 0.1);
-  color: #fdba74;
-}
-
-.overview-status--passed {
-  background: rgba(34, 197, 94, 0.1);
-  color: #86efac;
-}
-
-@media (max-width: 1100px) {
-  .instructor-overview .dashboard-stats-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .overview-detail-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 480px) {
-  .instructor-overview .dashboard-stats-cards {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .instructor-overview .dashboard-progress-header {
-    align-items: flex-start;
-    gap: 12px;
-  }
-}
-
-.dashboard-stats-cards {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.dashboard-stat-card {
-  background: rgba(15, 23, 42, 0.4);
-  border: 1px solid rgba(51, 65, 85, 0.5);
-  border-radius: 10px;
-  padding: 16px;
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  transition: all 0.2s ease;
-}
-
-.dashboard-stat-card:hover {
-  border-color: rgba(100, 116, 139, 0.6);
-  background: rgba(15, 23, 42, 0.5);
-}
-
-.dashboard-stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  flex-shrink: 0;
-}
-
-.dashboard-stat-card--blue .dashboard-stat-icon {
-  background: rgba(59, 130, 246, 0.15);
-}
-
-.dashboard-stat-card--green .dashboard-stat-icon {
-  background: rgba(34, 197, 94, 0.15);
-}
-
-.dashboard-stat-card--purple .dashboard-stat-icon {
-  background: rgba(168, 85, 247, 0.15);
-}
-
-.dashboard-stat-card--cyan .dashboard-stat-icon {
-  background: rgba(6, 182, 212, 0.15);
-}
-
-.dashboard-stat-content {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.dashboard-stat-number {
-  color: #f8fafc;
-  font-size: 1.5rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.dashboard-stat-label {
-  color: #e2e8f0;
-  font-size: 0.8rem;
-  font-weight: 600;
-  margin-top: 4px;
-}
-
-.dashboard-stat-desc {
-  color: #94a3b8;
-  font-size: 0.7rem;
-  line-height: 1.3;
-}
-
-/* Main Dashboard Section */
-.dashboard-main-section {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.dashboard-panel {
-  background: rgba(15, 23, 42, 0.4);
-  border: 1px solid rgba(51, 65, 85, 0.5);
-  border-radius: 10px;
-  padding: 20px;
-}
-
-.dashboard-panel-title {
-  color: #f8fafc;
-  font-size: 1rem;
-  font-weight: 600;
-  margin: 0 0 16px 0;
-}
-
-/* Mission Completion Progress */
-.dashboard-progress-main {
-  margin-bottom: 16px;
-}
-
-.dashboard-progress-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 10px;
-}
-
-.dashboard-progress-label {
-  color: #e2e8f0;
-  font-size: 0.85rem;
-  font-weight: 500;
-}
-
-.dashboard-progress-percent {
-  color: #22c55e;
-  font-size: 1.1rem;
-  font-weight: 700;
-}
-
-.dashboard-progress-bar {
-  width: 100%;
-  height: 10px;
-  background: rgba(15, 23, 42, 0.7);
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.dashboard-progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #3b82f6, #22c55e);
-  border-radius: 5px;
-  transition: width 0.4s ease;
-}
-
-/* Mission Cards */
-.dashboard-mission-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
-}
-
-.dashboard-mission-card {
-  background: rgba(30, 41, 59, 0.4);
-  border: 1px solid rgba(51, 65, 85, 0.4);
-  border-radius: 8px;
-  padding: 14px;
-}
-
-.dashboard-mission-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-.dashboard-mission-name {
-  color: #e2e8f0;
-  font-size: 0.85rem;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dashboard-mission-percent {
-  color: #94a3b8;
-  font-size: 0.85rem;
-  font-weight: 700;
-  flex-shrink: 0;
-  margin-left: 8px;
-}
-
-.dashboard-mission-bar {
-  width: 100%;
-  height: 5px;
-  background: rgba(15, 23, 42, 0.7);
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.dashboard-mission-fill {
-  height: 100%;
-  border-radius: 3px;
-  transition: width 0.4s ease;
-}
-
-.dashboard-mission-fill--green {
-  background: #22c55e;
-}
-
-.dashboard-mission-fill--blue {
-  background: #3b82f6;
-}
-
-.dashboard-mission-fill--yellow {
-  background: #eab308;
-}
-
-.dashboard-mission-fill--red {
-  background: #ef4444;
-}
-
-.dashboard-mission-fill--purple {
-  background: #a855f7;
-}
-
-.dashboard-mission-fill--cyan {
-  background: #06b6d4;
-}
-
-.dashboard-mission-fill--orange {
-  background: #f97316;
-}
-
-.dashboard-mission-fill--pink {
-  background: #ec4899;
-}
-
-/* Top Performing Students Leaderboard */
-.dashboard-leaderboard-header {
-  display: grid;
-  grid-template-columns: 70px 1fr 150px;
-  gap: 12px;
-  padding: 12px 16px;
-  background: rgba(30, 41, 59, 0.3);
-  border-radius: 6px;
-  margin-bottom: 10px;
-}
-
-.dashboard-leaderboard-col {
-  color: #94a3b8;
-  font-size: 0.8rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.dashboard-leaderboard-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.dashboard-leaderboard-row {
-  display: grid;
-  grid-template-columns: 70px 1fr 150px;
-  gap: 12px;
-  padding: 14px 16px;
-  background: rgba(30, 41, 59, 0.3);
-  border: 1px solid rgba(51, 65, 85, 0.3);
-  border-radius: 6px;
-  align-items: center;
-  transition: all 0.2s ease;
-}
-
-.dashboard-leaderboard-row:hover {
-  background: rgba(30, 41, 59, 0.5);
-  border-color: rgba(100, 116, 139, 0.4);
-}
-
-.dashboard-leaderboard-rank {
-  color: #f8fafc;
-  font-size: 1.25rem;
-  font-weight: 700;
-  text-align: center;
-}
-
-.dashboard-leaderboard-name {
-  color: #e2e8f0;
-  font-size: 1rem;
-  font-weight: 500;
-}
-
-.dashboard-leaderboard-score {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dashboard-leaderboard-score-text {
-  color: #f8fafc;
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-.dashboard-leaderboard-score-bar {
-  width: 100%;
-  height: 4px;
-  background: rgba(15, 23, 42, 0.7);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.dashboard-leaderboard-score-fill {
-  height: 100%;
-  background: #22c55e;
-  border-radius: 2px;
-  transition: width 0.4s ease;
-}
-
-.dashboard-leaderboard-empty {
-  color: #64748b;
-  font-size: 0.9rem;
-  text-align: center;
-  padding: 20px;
 }
 
 /* Student Management */
@@ -24301,14 +23572,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 }
 
 @media (max-width: 720px) {
-  .dashboard-stats-cards {
-    grid-template-columns: 1fr;
-  }
-
-  .dashboard-mission-cards {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
   .instructor-console-header {
     flex-direction: column;
     align-items: stretch;

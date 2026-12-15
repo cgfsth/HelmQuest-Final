@@ -70,6 +70,50 @@ test('quiz results use the latest saved quiz score and do not affect mission com
   expect(data.completed).toBe(1);
 });
 
+test('averages include scored zeros, skip missing scores and count each student once in progress', () => {
+  const data = makeOverview({
+    missionScores: [...scores, { studentId: 's1', missionId: 'm2', score: 0, passed: false }],
+    quizScores: [
+      { studentId: 's2', quizId: 'q1', score: 100, submittedAt: '2026-10-02' },
+      { studentId: 's2', quizId: 'q1', 'Quiz-score-percentage': 0, submittedAt: '2026-10-05' },
+      { studentId: 's1', quizId: 'q1', score: 80 },
+      { studentId: 's3', quizId: 'q1' }
+    ]
+  });
+  expect(data.averageMissionScore).toBe(46.7);
+  expect(data.averageQuizScore).toBe(40);
+  expect(data.progress).toEqual({ passed: 0, retry: 2, notStarted: 1 });
+  expect(data.studentsPassed).toBe(1);
+  expect(data.missionProgress[1]).toMatchObject({ passed: 0, failed: 2, notStarted: 1 });
+  expect(makeOverview({ missionScores: [] })).toMatchObject({ averageMissionScore: null, averageQuizScore: null });
+});
+
+test('subject filters include legacy memberships and limit statistics, rankings and enrollments', () => {
+  const fixture = {
+    subjects: [{ id: 'nav', title: 'Navigation' }, { id: 'safety', title: 'Safety' }],
+    students: [
+      { ...students[0], enrolledSyllabusId: 'nav', approvedAt: '2026-10-06', total_xp: 700 },
+      { ...students[1], enrolledSyllabusId: 'safety', xp: 999 },
+      { ...students[2], xp: 0, total_xp: 1500 },
+      { ...students[2], id: 'new', emailVerifiedAt: null, xp: 1000 }
+    ],
+    missions: [missions[0], { ...missions[1], syllabusId: 'safety' }],
+    activities: [{ type: 'simulation', status: 'active', syllabusId: 'nav', targetId: 'm1' }],
+    quizScores: [
+      { studentId: 's1', quizId: 'q1', missionId: 'CUSTOM-m1', score: 90 },
+      { studentId: 's3', quizId: 'q2', syllabusId: 'safety', score: 0 },
+      { studentId: 's3', quizId: 'q3', instructorId: 'another-teacher', score: 100 }
+    ]
+  };
+  const nav = makeOverview({ ...fixture, syllabusId: 'nav' });
+  expect(nav).toMatchObject({ totalStudents: 2, totalPossibleCompletions: 2, averageMissionScore: 80, averageQuizScore: 90 });
+  expect(nav.missionProgress.map(item => item.id)).toEqual(['m1']);
+  expect(nav.topStudents.map(item => item.id)).toEqual(['s1', 's3']);
+  expect(nav.topStudents[0]).toMatchObject({ rank: 'Ordinary Seaman (OS)', xp: 700 });
+  expect(nav.recentResults[0]).toMatchObject({ type: 'Enrollment', title: 'Navigation', studentName: 'One' });
+  expect(makeOverview(fixture)).toMatchObject({ totalPossibleCompletions: 4, averageQuizScore: 45 });
+});
+
 test('empty classes/missions show zero progress and no invented denominator', () => {
   const empty = makeOverview({ students: [] });
   expect(empty.totalPossibleCompletions).toBe(0);
@@ -96,7 +140,7 @@ test('real custom-mission IDs retain their lowercase prefix when matching synthe
 
 const collections = {
   instructor: [{ id: 'teacher', name: 'Instructor' }], students, missions,
-  mission_score: scores, quiz_score: []
+  mission_score: scores, quiz_score: [], syllabi: [], learning_activities: [], course_settings: []
 };
 function query(name, filters = []) {
   return {
@@ -115,6 +159,14 @@ test('actual overview endpoint reads Firestore schema aliases and returns a clas
   const response = await request(app).get('/instructors/teacher/overview').set('Authorization', `Bearer ${issueSession('teacher', 'instructor')}`).expect(200);
   expect(response.body).toEqual(makeOverview());
   expect(response.body).not.toHaveProperty('students');
+});
+
+test('overview rejects subjects and instructor IDs outside the signed-in class', async () => {
+  const auth = 'Bearer ' + issueSession('teacher', 'instructor');
+  await request(app).get('/instructors/teacher/overview?syllabusId=foreign').set('Authorization', auth).expect(404);
+  await request(app).get('/instructors/teacher/overview?syllabusId=a&syllabusId=b').set('Authorization', auth).expect(400);
+  await request(app).get('/instructors/other/overview').set('Authorization', auth).expect(404);
+  await request(app).get('/instructors/teacher/overview').expect(401);
 });
 
 test('unknown instructor returns 404', async () => {

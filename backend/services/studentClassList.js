@@ -1,3 +1,6 @@
+export const compareStudentRank = (a, b) => b.xp - a.xp || b.completed - a.completed ||
+  a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+
 export const normalizeStudentId = value => typeof value === 'string' ? value.trim().toUpperCase() : '';
 export const validStudentId = value => value.length > 0 && value.length <= 64 && !/[\r\n,]/.test(value);
 

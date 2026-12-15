@@ -183,8 +183,9 @@ export function saveLearningMaterial({ kind, id, syllabusId, fields, file, onPro
   });
 }
 
-export async function getInstructorOverview(instructorId) {
-  return apiFetch(`/instructors/${encodeURIComponent(instructorId)}/overview`);
+export async function getInstructorOverview(instructorId, syllabusId = '') {
+  const query = syllabusId ? '?' + new URLSearchParams({ syllabusId }) : '';
+  return apiFetch(`/instructors/${encodeURIComponent(instructorId)}/overview${query}`, { timeoutMs: 30000 });
 }
 export async function getInstructorStudentManagement(instructorId, options = {}) {
   return apiFetch(`/instructors/${encodeURIComponent(instructorId)}/student-management`, { timeoutMs: 20000, ...options });
@@ -495,6 +496,10 @@ export async function updateStudent(studentId, studentData) {
 export async function getAllStudents(instructorId = null) {
   const params = instructorId ? `?instructorId=${instructorId}` : '';
   return apiFetch(`/students${params}`);
+}
+
+export function getLeaderboard({ signal } = {}) {
+  return apiFetch('/students/leaderboard', { signal, timeoutMs: 20000 });
 }
 
 export async function getStudent(studentId) {

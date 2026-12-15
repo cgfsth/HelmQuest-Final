@@ -2,7 +2,7 @@
 import express from 'express';
 import bcrypt from 'bcrypt';
 import * as firebase from '../config/firebase-admin.js';
-import { studentProgressionFields } from '../../shared/progression.js';
+import { deriveProgression, studentProgressionFields, studentTotalXp } from '../../shared/progression.js';
 import { loadRankSettings, synchronizeStudentProgression } from '../services/progression.js';
 import { loadStudentTrainingRecord } from '../services/studentTrainingRecords.js';
 import { issueSession, verifyStudentVerificationToken } from '../services/authSession.js';
@@ -10,7 +10,7 @@ import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/
 
 import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
-import { isEnrollmentCourse, loadClassMembers, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
+import { compareStudentRank, isEnrollmentCourse, loadClassMembers, normalizeStudentId, validStudentId } from '../services/studentClassList.js';
 import { startStudentVerification, syncStudentFirebaseVerification } from '../services/studentFirebaseAuth.js';
 
 const { db } = firebase;
@@ -288,6 +288,42 @@ router.get('/', requireMissionUser, async (req, res) => {
   } catch (error) {
     console.error('Error fetching students:', error);
     res.status(500).json({ error: 'Server Error', message: error.message });
+  }
+});
+
+// The cross-class leaderboard exposes only ranking data. Student profiles remain class-scoped.
+router.get('/leaderboard', requireMissionUser, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const viewer = req.missionUser;
+  const classId = viewer.role === 'instructor' ? viewer.id : viewer.instructorid || viewer.instructorId;
+  try {
+    const [students, instructors, settings] = await Promise.all([
+      db.collection('students').where('status', '==', 'active').get(),
+      db.collection('instructor').get(),
+      loadRankSettings()
+    ]);
+    const names = new Map(instructors.docs.map(doc => [doc.id, doc.data().name]));
+    const rankings = [];
+    for (const doc of students.docs) {
+      const student = doc.data();
+      const owner = student.instructorid || student.instructorId;
+      if (!owner || student.emailVerifiedAt === null) continue;
+      const xp = studentTotalXp(student);
+      rankings.push({
+        id: doc.id, name: student.name || 'Student', xp,
+        rank: deriveProgression(xp, settings).rank.name,
+        inMyClass: owner === classId, instructor: names.get(owner) || '',
+        completed: Number(student.completed ?? student.missionsCompleted) || 0
+      });
+    }
+    rankings.sort(compareStudentRank);
+    res.json({
+      instructorName: names.get(classId) || '',
+      rankings: rankings.map(({ completed, ...row }) => row)
+    });
+  } catch (error) {
+    console.error('Leaderboard lookup failed:', error.code || error.name);
+    res.status(503).json({ message: 'Could not load rankings. Please try again.' });
   }
 });
 

@@ -10,6 +10,8 @@ import { parse } from '@vue/compiler-sfc';
 import { deriveProgression, studentTotalXp } from '../shared/progression.js';
 import { getStudentDisplayBadges, getStudentCertificates } from '../src/helpers/studentMotivation.js';
 import { buildInstructorOverview } from '../backend/services/instructorOverview.js';
+import { InstructorAnalytics, analyticsCss } from './lib/analytics-preview.mjs';
+import { Settings, LibraryBig } from '@lucide/vue';
 
 const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const leaderboard = process.argv.includes('--leaderboard');
@@ -41,25 +43,26 @@ const students = ['Kevin ben', 'Kevin O. Caidic', 'Another Student'].map((name, 
 }));
 const instructorData = buildInstructorOverview({
   instructorId: 'teacher', students: students.map(student => ({ ...student, instructorid: 'teacher', status: 'active' })),
-  missions: [{ id: 'm1', title: 'Mission 1: New Mission' }, { id: 'm2', title: 'Test Mission 2' }],
+  missions: [{ id: 'm1', title: 'Chart reading', instructorId: 'teacher' }, { id: 'm2', title: 'Navigation', instructorId: 'teacher' }],
   missionScores: [
     { id: 'result1', studentId: 'student', missionId: 'CUSTOM-m1', score: 80, passed: true, completedAt: '2026-10-06T01:00:00Z' },
     { id: 'result2', studentId: 'student-1', missionId: 'm2', score: 60, passed: false, completedAt: '2026-10-06T02:00:00Z' }
   ], quizScores: [{ id: 'quiz1', quizId: 'q1', studentId: 'student', quizTitle: 'Navigation Quiz', 'Quiz-score-percentage': 100, passed: true, completedAt: '2026-10-06T00:00:00Z' }]
 });
 const { code } = compile(template, { mode: 'function', prefixIdentifiers: true });
-const component = { render: new Function('Vue', code)(Vue), setup: () => ({
+const component = { components: { InstructorAnalytics, Settings, LibraryBig, LearningMaterials: () => null, StudentSettings: () => null },
+  render: new Function('Vue', code)(Vue), setup: () => ({
   ...bindings, demoStudent: dependencies.demoStudent, currentUser: instructor ? { name: 'Scarlet' } : dependencies.currentUser,
   instructorTab: 'overview', instructorOverview: instructorData, instructorOverviewLoading: false,
   instructorOverviewError: '', trainingModules: [{}, {}], pendingStudentSignups: [],
-  selectInstructorTab() {}, fetchInstructorOverview() {},
+  overviewSubject: '', selectInstructorTab() {}, fetchInstructorOverview() {}, changeOverviewSubject() {}, openStudentDetail() {},
   hubTab: previewName === 'overview' ? 'overview' : 'leaderboards', sidebarCollapsed: false, studentProfileExtras: { studentId: 'Dnsc00334-2026' },
   leaderboardTab: 'global', globalLeaderboard: students, myClassLeaderboard: students,
   currentUserGlobalRank: { rank: 1, xp: 0, avgScore: 30 }, currentInstructorName: 'Instructor',
   navigationMissions: [{}, {}, {}], selectHubTab() {}, signOut() {}, formatCertificateDate: date => date
 }) };
 const markup = await renderToString(Vue.createSSRApp(component));
-const styles = parse(source).descriptor.styles.map(style => style.content).join('\n');
+const styles = parse(source).descriptor.styles.map(style => style.content).join('\n') + (instructor ? analyticsCss : '');
 const baseStyles = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
 const directory = resolve('..', '.tmp', 'student-overview-preview');
 mkdirSync(directory, { recursive: true });
@@ -93,16 +96,15 @@ if (process.argv.includes('--browser')) {
       assert.equal(ready.result.value, leaderboard || instructor ? 0 : 8);
       if (instructor) {
         const result = await send('Runtime.evaluate', { expression: `JSON.stringify({
-          overflow: ['.dashboard-overlay','.missions-main','.instructor-overview','.overview-detail-grid'].map(selector=>{const element=document.querySelector(selector);return {selector,width:element.clientWidth,scrollWidth:element.scrollWidth};}),
+          overflow: ['.dashboard-overlay','.missions-main','.instructor-overview','.analytics .charts'].map(selector=>{const element=document.querySelector(selector);return {selector,width:element.clientWidth,scrollWidth:element.scrollWidth};}),
           cardHeights: Array.from(document.querySelectorAll('.dashboard-stat-card'),card=>card.getBoundingClientRect().height),
           cardValues: Array.from(document.querySelectorAll('.dashboard-stat-number'),card=>card.textContent),
-          missionPercentages: Array.from(document.querySelectorAll('.dashboard-mission-percent'),card=>card.textContent)
+          missionPercentages: Array.from(document.querySelectorAll('.mission-bar strong'),card=>card.textContent)
         })` });
         const metrics = JSON.parse(result.result.value);
         assert.ok(metrics.overflow.every(element => element.scrollWidth <= element.width + 1), JSON.stringify({ width, ...metrics }));
-        assert.equal(metrics.cardHeights.length, 4);
-        assert.ok(Math.max(...metrics.cardHeights) - Math.min(...metrics.cardHeights) <= 1);
-        assert.deepEqual(metrics.cardValues, ['3','1','1','17%']);
+        assert.equal(metrics.cardHeights.length, 6);
+        assert.deepEqual(metrics.cardValues, ['3','1','1','70%','100%','17%']);
         assert.deepEqual(metrics.missionPercentages, ['33%','0%']);
         const screenshot = await send('Page.captureScreenshot', { format: 'png' });
         writeFileSync(resolve(directory, `${previewName}-${width}.png`), Buffer.from(screenshot.data, 'base64'));

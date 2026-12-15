@@ -25,9 +25,17 @@ router.get('/:id/students/:studentId/training-record', requireMissionUser, requi
 
 // Read-only class summary from saved mission/quiz results.
 router.get('/:id/overview', requireMissionUser, requireOwnClass, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const { syllabusId = '' } = req.query;
+  if (typeof syllabusId !== 'string' || syllabusId.includes('/') || syllabusId.length > 1500) {
+    return res.status(400).json({ message: 'Choose a valid subject.' });
+  }
   try {
-    const overview = await loadInstructorOverview(db, req.params.id);
+    const overview = await loadInstructorOverview(db, req.params.id, syllabusId);
     if (!overview) return res.status(404).json({ error: 'Not Found', message: 'Instructor not found' });
+    if (syllabusId && !overview.subjects.some(subject => subject.id === syllabusId)) {
+      return res.status(404).json({ message: 'Subject unavailable.' });
+    }
     res.json(overview);
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });

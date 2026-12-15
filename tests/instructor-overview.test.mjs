@@ -5,6 +5,7 @@ import * as Vue from 'vue';
 import { compile } from '@vue/compiler-dom';
 import { renderToString } from '@vue/server-renderer';
 import { buildInstructorOverview } from '../backend/services/instructorOverview.js';
+import { InstructorAnalytics } from '../scripts/lib/analytics-preview.mjs';
 
 const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const templateStart = source.indexOf('<section v-show="instructorTab === \'overview\'" class="instructor-overview"');
@@ -24,9 +25,11 @@ function view(api) {
     firebaseApi: { getInstructorOverview: api } };
   const scope = Vue.effectScope();
   const bindings = scope.run(() => new Function(...Object.keys(dependencies), `${source.slice(bindingStart, bindingEnd)}
-    return { instructorOverview, instructorOverviewLoading, instructorOverviewError, fetchInstructorOverview };`)(...Object.values(dependencies)));
+    return { instructorOverview, instructorOverviewLoading, instructorOverviewError, fetchInstructorOverview,
+      overviewSubject, changeOverviewSubject };`)(...Object.values(dependencies)));
   return { ...dependencies, ...bindings, scope,
-    html: () => renderToString(Vue.createSSRApp({ render, setup: () => ({ ...bindings, instructorTab: 'overview', selectInstructorTab() {} }) })) };
+    html: () => renderToString(Vue.createSSRApp({ render, components: { InstructorAnalytics },
+      setup: () => ({ ...bindings, instructorTab: 'overview', selectInstructorTab() {}, openStudentDetail() {} }) })) };
 }
 
 test('actual overview loads backend values and renders matching summary/per-mission progress', async () => {
@@ -36,12 +39,18 @@ test('actual overview loads backend values and renders matching summary/per-miss
     await page.fetchInstructorOverview();
     assert.deepEqual(calls, ['teacher']);
     const html = await page.html();
-    assert.match(html, /1 \/ 6 student mission completions/);
-    assert.match(html, /1 \/ 3 students passed/);
+    assert.equal((html.match(/dashboard-stat-card/g) || []).length, 6);
+    assert.match(html, /1 \/ 6 missions passed/);
+    assert.match(html, /1 passed · 0 failed · 2 not attempted/);
     assert.match(html, /17%/);
     assert.match(html, /33%/);
     assert.match(html, /No mission attempts yet/);
-    assert.doesNotMatch(html, /Avg Score|Average Class Score|Top Performing/);
+    assert.match(html, /Avg. Mission Score/);
+    assert.match(html, /80%/);
+    assert.match(html, /Top Performing Students/);
+    assert.match(html, /View records for b/);
+    assert.match(html, /Student Progress/);
+    assert.match(html, /Recent Activities/);
   } finally { page.scope.stop(); }
 });
 
@@ -60,6 +69,22 @@ test('refresh reads new saved results and backend failure shows a usable error m
     await page.fetchInstructorOverview();
     assert.match(page.instructorOverviewError.value, /Please try Refresh/);
     assert.equal(page.instructorOverviewLoading.value, false);
+  } finally { page.scope.stop(); }
+});
+
+test('filter and refresh preserve the subject, but a different instructor starts with all subjects', async () => {
+  const calls = [];
+  const page = view(async (id, subject) => {
+    calls.push([id, subject]);
+    return { ...data, syllabusId: subject };
+  });
+  try {
+    await page.changeOverviewSubject('navigation');
+    await page.fetchInstructorOverview();
+    page.currentUser.value = { id: 'another' };
+    page.activeScreen.value = 'dashboard';
+    await Vue.nextTick();
+    assert.deepEqual(calls, [['teacher', 'navigation'], ['teacher', 'navigation'], ['another', '']]);
   } finally { page.scope.stop(); }
 });
 
@@ -107,7 +132,7 @@ test('instructor login sets role, identity and screen together without clearing 
     assert.equal(page.instructorOverview.value?.totalStudents, 3);
     assert.equal(page.instructorOverviewLoading.value, false);
     assert.equal(page.instructorOverviewError.value, '');
-    assert.match(await page.html(), /Total Students/);
+    assert.match(await page.html(), /Enrolled Students/);
   } finally { page.scope.stop(); }
 });
 

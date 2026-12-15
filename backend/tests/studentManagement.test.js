@@ -126,6 +126,32 @@ test('class membership includes legacy accounts once and separates subject assig
   expect(result.body.awaitingVerification).toEqual([{ email: 'waiting@example.test', enrolledSyllabusId: 'nav' }]);
 });
 
+test('rankings use the signed-in class and include active students across instructors without exposing profiles', async () => {
+  collections.instructor = [{ id: 'teacher', name: 'Theo' }, { id: 'other', name: 'Lee' }];
+  collections.students = [
+    student,
+    { ...student, id: 'legacy', name: 'Two', instructorid: undefined, instructorId: 'teacher', xp: 0, total_xp: 800 },
+    { ...student, id: 'foreign', name: 'Three', instructorid: 'other', xp: undefined, total_xp: 650 },
+    { ...student, id: 'tie', name: 'Four', completed: 5 },
+    { ...student, id: 'pending', status: 'pending' },
+    { ...student, id: 'unverified', emailVerifiedAt: null },
+    { ...student, id: 'unassigned', instructorid: '' },
+    { ...student, id: 'disabled', status: 'inactive' }
+  ];
+  const url = '/students/leaderboard';
+  await request(app).get(url).expect(401);
+  for (const [id, role] of [['teacher', 'instructor'], ['legacy', 'student'], ['other', 'instructor']]) {
+    const res = await request(app).get(url + '?instructorId=other').set('Authorization', 'Bearer ' + issueSession(id, role)).expect(200);
+    const { rankings, instructorName } = res.body;
+    expect(instructorName).toBe(id === 'other' ? 'Lee' : 'Theo');
+    expect(rankings.map(row => row.id)).toEqual(['foreign', 'tie', 'student', 'legacy']);
+    expect(rankings.filter(row => row.inMyClass).map(row => row.id)).toEqual(id === 'other' ? ['foreign'] : ['tie', 'student', 'legacy']);
+    expect(rankings[0]).toEqual({ id: 'foreign', name: 'Three', xp: 650, rank: 'Ordinary Seaman (OS)', instructor: 'Lee', inMyClass: id === 'other' });
+    expect(rankings[3].xp).toBe(0);
+    expect(JSON.stringify(res.body)).not.toMatch(/@dnsc|private-hash|S-001|badges|firebaseUid/);
+  }
+});
+
 test('Review and compatibility endpoints return the same result counts, scores and details', async () => {
   const detail = await request(app).get('/instructors/teacher/students/student/training-record').set('Authorization', `Bearer ${issueSession('teacher', 'instructor')}`).expect(200);
   expect(detail.body.student).toEqual(build());

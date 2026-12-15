@@ -35,7 +35,7 @@ async function loaded() {
       return state && !state.instructorOverviewLoading && state.instructorOverview ? {
         summary: state.instructorOverview, cards: document.querySelectorAll('.dashboard-stat-card').length,
         values: [...document.querySelectorAll('.dashboard-stat-number')].map(element => element.textContent),
-        missionCards: document.querySelectorAll('.dashboard-mission-card').length
+        missionBars: document.querySelectorAll('.mission-bar').length
       } : null;
     })()`);
     if (result) return result;
@@ -76,10 +76,10 @@ try {
   })()`);
   const first = await loaded();
   assert.deepEqual(first.summary, expected);
-  assert.equal(first.cards, 4);
-  assert.equal(first.missionCards, expected.missionProgress.length);
-  console.log(JSON.stringify({ cards: first.cards, values: first.values, missionCards: first.missionCards, backendMatches: true }));
-  await evaluate("document.querySelector('.overview-toolbar button').click()");
+  assert.equal(first.cards, 6);
+  assert.equal(first.missionBars, expected.totalStudents ? Math.min(6, expected.missionProgress.length) : 0);
+  console.log(JSON.stringify({ cards: first.cards, values: first.values, missionBars: first.missionBars, backendMatches: true }));
+  await evaluate("document.querySelector('.analytics .refresh').click()");
   assert.deepEqual((await loaded()).summary, expected);
   await evaluate("document.getElementById('app').__vue_app__._instance.setupState.selectInstructorTab('missions')");
   let missionView;
