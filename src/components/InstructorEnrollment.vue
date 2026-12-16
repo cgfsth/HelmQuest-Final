@@ -18,7 +18,11 @@
       <p v-if="searched && !matches.length" role="status">No student found. Check the spelling or ask the student to register first.</p>
       <ul v-if="matches.length" aria-label="Search results">
         <li v-for="student in matches" :key="student.id" :class="{ selected: selected?.id === student.id }">
-          <div class="identity"><strong>{{ student.name }}</strong><small>Student ID · {{ student.studentId || 'Unavailable' }}</small></div>
+          <div class="identity">
+            <strong>{{ student.name }}</strong>
+            <small>Student ID · {{ student.studentId || 'Unavailable' }}</small>
+            <small v-if="student.email" class="student-email">{{ student.email }}</small>
+          </div>
           <div class="badges">
             <span :class="student.verified ? 'verified' : 'warning'">{{ student.verified ? 'Verified' : 'Email not verified' }}</span>
             <span :class="{ enrolled: student.enrolled }">{{ student.enrolled ? 'Enrolled' : 'Not enrolled' }}</span>
@@ -201,11 +205,12 @@ input, select { width:100%; min-height:44px; padding:6px 10px; background:#0c1c2
 .retry { color:inherit; font:inherit; cursor:pointer; border:0; background:none; text-decoration:underline; }
 p, ul { margin:0; padding:0; }
 ul { display:grid; gap:8px; list-style:none; }
-li { display:grid; grid-template-columns:1.25fr 1fr 1.35fr 1fr; gap:12px; align-items:center; padding:14px; border:1px solid #31506b; border-radius:10px; background:#0c1e30; }
+li { display:grid; grid-template-columns:1.55fr 1fr 1.35fr .8fr; gap:12px; align-items:center; padding:14px; border:1px solid #31506b; border-radius:10px; background:#0c1e30; }
 li.selected { border-color:#429dd2; }
 li > :last-child { justify-self:end; }
 strong, small, p { overflow-wrap:anywhere; }
 small, .hint { color:#aec3d9; font-size:13px; }
+.student-email { color:#94d9ff; user-select:all; }
 .badges { display:flex; flex-wrap:wrap; align-items:start; gap:6px; }
 .badges span { padding:3px 8px; border-radius:6px; font-size:12px; background:#233850; color:#c4d4e5; }
 .badges .enrolled { color:#94d9ff; background:#153953; }

@@ -50,6 +50,7 @@ export function loginAdmin(email, password) {
 }
 
 const emailPaths = {
+  verify: '/students/confirm-email',
   forgot: '/auth/forgot-password',
   reset: '/auth/reset-password',
   'first-password': '/auth/first-password'
@@ -417,6 +418,13 @@ export function enrollStudent(enrollment) {
 export async function loginStudent(email, password, options = {}) {
   clearSession();
   return apiFetch('/students/login', { method: 'POST', body: JSON.stringify({ email, password }), timeoutMs: loginTimeoutMs, ...options });
+}
+
+export function sendStudentVerificationEmail(idToken, verificationToken) {
+  return apiFetch('/students/send-verification', {
+    method: 'POST', headers: { Authorization: `Bearer ${idToken}` },
+    body: JSON.stringify({ verificationToken }), timeoutMs: loginTimeoutMs
+  });
 }
 
 export async function finishStudentLogin(idToken, verificationToken) {

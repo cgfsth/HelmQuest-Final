@@ -48,6 +48,33 @@ const emailToken = mail => new URLSearchParams(new URL(mail.link).hash.slice(1))
 const studentSession = (api, challenge, email, claims) => api.post('/students/session')
   .set('Authorization', 'Bearer ' + firebase.idToken(email, claims)).send({ verificationToken: challenge.verificationToken });
 
+async function requestVerificationLink(api, challenge, email) {
+  const idToken = firebase.idToken(email, { email_verified: false });
+  const delivery = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true });
+  try {
+    const response = await api.post('/students/send-verification').set('Authorization', 'Bearer ' + idToken)
+      .send({ verificationToken: challenge.verificationToken }).expect(200);
+    expect(response.body).toEqual({ sent: true });
+    expect(delivery).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(delivery.mock.calls[0][1].body);
+    expect(body).toMatchObject({ requestType: 'VERIFY_EMAIL', idToken });
+    const link = new URL(body.continueUrl);
+    const params = new URLSearchParams(link.hash.slice(1));
+    expect(params.get('account')).toBe('verify');
+    expect(params.get('role')).toBe('student');
+    return params.get('token');
+  } finally {
+    delivery.mockRestore();
+  }
+}
+
+async function followVerificationLink(api, challenge, email) {
+  const token = await requestVerificationLink(api, challenge, email);
+  const user = await firebase.auth.getUserByEmail(email);
+  user.emailVerified = true;
+  await api.post('/students/confirm-email').send({ token }).expect(200);
+}
+
 test('enrollment sends a live notification, preserves read status, and records an admin-only audit trail', async () => {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -119,6 +146,7 @@ test('enrollment sends a live notification, preserves read status, and records a
     const approval = '/students/' + signup.body.studentId + '/approve';
     await api.put(approval).set('Authorization', teacher).expect(404);
     expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/instructor:'))).toHaveLength(0);
+    await followVerificationLink(api, challenge.body, registration.email);
     const verified = await studentSession(api, challenge.body, registration.email).expect(403);
     expect(verified.body).toMatchObject({ code: 'ENROLLMENT_PENDING', message: expect.stringContaining('student ID') });
     await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
@@ -160,6 +188,81 @@ test('enrollment sends a live notification, preserves read status, and records a
   expect(listeners.size).toBe(0);
 }, 15_000);
 
+test('checking a pre-verified Firebase account cannot confirm a new registration without its emailed link', async () => {
+  const api = request(app);
+  const email = 'reused-email@dnsc.edu.ph';
+  const password = 'example-only';
+  const user = await firebase.auth.createUser({ email });
+  user.emailVerified = true;
+  const { body: signup } = await api.post('/students/signup')
+    .send({ email, password, studentId: 'REUSED-1', name: 'Returning Cadet' }).expect(201);
+  expect(signup.needsEmailConfirmation).toBe(true);
+  const linkToken = await requestVerificationLink(api, signup, email);
+  const profile = () => records.get('students/' + signup.studentId);
+  const { body: login } = await api.post('/students/login').send({ email, password }).expect(200);
+  expect(login.needsEmailConfirmation).toBe(true);
+  for (const challenge of [signup, signup, login]) {
+    const check = await studentSession(api, challenge, email, { email_verified: true }).expect(403);
+    expect(check.body.code).toBe('EMAIL_NOT_VERIFIED');
+    expect(check.body).not.toHaveProperty('sessionToken');
+    expect(profile().emailVerifiedAt).toBeNull();
+    expect(profile()).not.toHaveProperty('firebaseEmailVerifiedAt');
+  }
+  const blocked = await api.post('/students/enroll').set('Authorization', token('teacher', 'instructor'))
+    .send({ studentId: 'REUSED-1', email, syllabusId: 'navigation-demo' }).expect(409);
+  expect(blocked.body.code).toBe('EMAIL_NOT_VERIFIED');
+  const confirm = value => api.post('/students/confirm-email').send({ token: value });
+  await confirm(signup.verificationToken).expect(400);
+  await confirm(linkToken.slice(0, -1) + (linkToken.endsWith('x') ? 'y' : 'x')).expect(400);
+  user.emailVerified = false;
+  await confirm(linkToken).expect(400);
+  user.emailVerified = true;
+  expect(profile().emailVerifiedAt).toBeNull();
+  await confirm(linkToken).expect(200);
+  await confirm(linkToken).expect(400);
+  expect(profile().firebaseEmailVerifiedAt).toBeInstanceOf(Date);
+  const result = await studentSession(api, login, email).expect(403);
+  expect(result.body.code).toBe('ENROLLMENT_PENDING');
+});
+
+test('a pending registration marked by an old Firebase check must confirm its own link before enrollment', async () => {
+  const api = request(app);
+  const email = 'pending-old-check@dnsc.edu.ph';
+  const password = 'example-only';
+  const user = await firebase.auth.createUser({ email });
+  user.emailVerified = true;
+  records.set('students/old-check', { email, password: await bcrypt.hash(password, 4), studentId: 'OLD-1',
+    name: 'Previously Checked', status: 'pending', firebaseUid: user.uid,
+    firebaseEmailVerifiedAt: new Date(), emailVerifiedAt: new Date() });
+  const { body: login } = await api.post('/students/login').send({ email, password }).expect(200);
+  expect(login.needsEmailConfirmation).toBe(true);
+  const check = await studentSession(api, login, email).expect(403);
+  expect(check.body.code).toBe('EMAIL_NOT_VERIFIED');
+  const teacher = token('teacher', 'instructor');
+  const find = () => api.post('/students/enrollment-search').set('Authorization', teacher).send({ query: email });
+  expect((await find()).body.students[0]).toMatchObject({ verified: false, canEnroll: false });
+  await api.post('/students/enroll').set('Authorization', teacher)
+    .send({ email, studentId: 'OLD-1', syllabusId: 'navigation-demo' }).expect(409);
+  await followVerificationLink(api, login, email);
+  expect((await find()).body.students[0]).toMatchObject({ verified: true, canEnroll: true });
+});
+
+test('expired and superseded verification links cannot confirm a student', async () => {
+  const api = request(app);
+  const email = 'expired-email@dnsc.edu.ph';
+  const { body: signup } = await api.post('/students/signup')
+    .send({ email, password: 'example-only', studentId: 'EXPIRED-1', name: 'Test Cadet' }).expect(201);
+  const first = await requestVerificationLink(api, signup, email);
+  const [path, action] = [...records].find(([key, record]) => key.startsWith('accountEmailActions/') && record.email === email);
+  (await firebase.auth.getUserByEmail(email)).emailVerified = true;
+  records.set(path, { ...action, expiresAt: new Date(0), requestedAt: 0 });
+  await api.post('/students/confirm-email').send({ token: first }).expect(400);
+  const second = await requestVerificationLink(api, signup, email);
+  await api.post('/students/confirm-email').send({ token: first }).expect(400);
+  expect(records.get('students/' + signup.studentId).emailVerifiedAt).toBeNull();
+  await api.post('/students/confirm-email').send({ token: second }).expect(200);
+});
+
 test('all instructors can find students and see verification and assignment, without private records', async () => {
   const api = request(app);
   const path = '/students/enrollment-search';
@@ -175,16 +278,19 @@ test('all instructors can find students and see verification and assignment, wit
   await find(teacher, 'avery@').expect(400);
   const unverified = await find(other, 'REYes').expect(200);
   expect(unverified.body.students).toEqual([{ id: accountId, studentId: registration.studentId,
-    name: registration.name, verified: false, enrolled: false, instructorName: '', subjectTitle: '',
+    name: registration.name, email: registration.email, verified: false, enrolled: false, instructorName: '', subjectTitle: '',
     currentSubjectId: '', disabled: false, canEnroll: false }]);
   const enrollment = { accountId, studentId: registration.studentId, email: registration.email, syllabusId: 'navigation-demo' };
   const denied = await api.post('/students/enroll').set('Authorization', teacher).send({ ...enrollment, verified: true }).expect(409);
   expect(denied.body.code).toBe('EMAIL_NOT_VERIFIED');
+  await followVerificationLink(api, signup.body, registration.email);
   await studentSession(api, signup.body, registration.email).expect(403);
   const found = await find(teacher, ' srch-31 ').expect(200);
-  expect(found.body.students[0]).toMatchObject({ verified: true, canEnroll: true, enrolled: false });
+  expect(found.body.students[0]).toMatchObject({ email: registration.email, verified: true, canEnroll: true, enrolled: false });
   await api.post('/students/enroll').set('Authorization', teacher).send({ ...enrollment, accountId: 'wrong' }).expect(409);
   await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
+  const own = await find(teacher, registration.studentId).expect(200);
+  expect(own.body.students[0]).toMatchObject({ email: registration.email, enrolled: true, canEnroll: true });
   await find(token(accountId, 'student'), 'Avery').expect(403);
   const foreign = await find(other, registration.email.toUpperCase()).expect(200);
   expect(foreign.body.students[0]).toMatchObject({ name: 'Avery Reyes', verified: true, enrolled: true,
@@ -214,6 +320,7 @@ test('an instructor can enroll a verified student who registered first, with acc
   const student = { studentId: 'DEMO-002', name: 'Second Cadet', email: 'cadet-two@dnsc.edu.ph', password: 'demonstration-only' };
   const signup = await api.post('/students/signup').send({ ...student, instructorId: 'other' }).expect(201);
   const accountId = signup.body.studentId;
+  await followVerificationLink(api, signup.body, student.email);
   const pending = await studentSession(api, signup.body, student.email).expect(403);
   expect(pending.body.code).toBe('ENROLLMENT_PENDING');
   expect(pending.body).not.toHaveProperty('sessionToken');
@@ -265,6 +372,7 @@ test('existing students verify through Firebase while retaining their approved r
   const challenge = await api.post('/students/login').send({ email, password }).expect(200);
   await studentSession(api, challenge.body, email, { email_verified: false }).expect(403);
   await studentSession(api, challenge.body, email, { firebase: { sign_in_provider: 'password' } }).expect(401);
+  await followVerificationLink(api, challenge.body, email);
   const result = await studentSession(api, challenge.body, email).expect(200);
   expect(result.body.student.id).toBe(id);
   expect(records.get('students/' + id)).toMatchObject({ emailVerifiedAt, approvedBy: 'teacher',
@@ -321,6 +429,7 @@ test.each(['student', 'instructor'])('%s recovery link expires and can only rese
   const login = role === 'student' ? '/students/login' : '/auth/instructor-login';
   await api.post(login).send({ email, password }).expect(401);
   const signedIn = await api.post(login).send({ email, password: command.newPassword }).expect(200);
+  if (role === 'student') await followVerificationLink(api, signedIn.body, email);
   const complete = role === 'student' ? await studentSession(api, signedIn.body, email).expect(200) : signedIn;
   expect(complete.body.sessionToken).toBeTruthy();
 });

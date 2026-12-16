@@ -3,16 +3,24 @@ export const compareStudentRank = (a, b) => b.xp - a.xp || b.completed - a.compl
 
 export const normalizeStudentId = value => typeof value === 'string' ? value.trim().toUpperCase() : '';
 export const validStudentId = value => value.length > 0 && value.length <= 64 && !/[\r\n,]/.test(value);
-export const hasVerifiedEmail = student => Boolean(student.emailVerifiedAt || student.firebaseEmailVerifiedAt);
+// A previous status check could have stamped an unassigned registration using
+// an older Firebase verification. Keep existing enrollments and legacy records.
+export function needsRegistrationLink(student) {
+  return student.status === 'pending' && !student.instructorid && !student.instructorId &&
+    !student.enrolledSyllabusId && Boolean(student.firebaseEmailVerifiedAt) && !student.emailLinkConfirmedAt;
+}
 
-// Search only on explicit instructor requests. Never send email, scores or login data in results.
+export const hasVerifiedEmail = student => !needsRegistrationLink(student) &&
+  Boolean(student.emailVerifiedAt || student.firebaseEmailVerifiedAt);
+
+// Show the registered address for unassigned students and the instructor's own class.
 export async function searchStudentDirectory(db, term, instructorId) {
   const key = term.toLowerCase();
   const byEmail = key.includes('@');
   const students = db.collection('students');
   const query = byEmail ? students.where('email', '==', key) : students;
-  const snapshot = await query.select('name', 'studentId', 'studentid', 'instructorid', 'instructorId',
-    'enrolledSyllabusId', 'status', 'emailVerifiedAt', 'firebaseEmailVerifiedAt').get();
+  const snapshot = await query.select('name', 'email', 'studentId', 'studentid', 'instructorid', 'instructorId',
+    'enrolledSyllabusId', 'status', 'emailVerifiedAt', 'firebaseEmailVerifiedAt', 'emailLinkConfirmedAt').get();
   const matches = [];
   for (const doc of snapshot.docs) {
     const profile = doc.data();
@@ -40,6 +48,7 @@ export async function searchStudentDirectory(db, term, instructorId) {
     const enrolled = Boolean(owner && (!profile.status || profile.status === 'active'));
     return {
       id, name, studentId, verified, enrolled, disabled,
+      ...((!owner || owner === instructorId) && profile.email && { email: profile.email }),
       instructorName: owner ? instructor?.name || instructor?.fullName || 'Assigned instructor' : '',
       subjectTitle: owner && subject?.instructorId === owner ? subject.title || '' : '',
       canEnroll: verified && !disabled && !!studentId && (!owner || owner === instructorId),

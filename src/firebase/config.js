@@ -1,3 +1,4 @@
+import { firebaseWebApiKey } from '../../shared/firebaseWeb.js';
 // Firebase configuration and initialization
 import { initializeApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
@@ -6,7 +7,7 @@ import { getAnalytics } from 'firebase/analytics';
 
 // Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyC2vjxKM1OxfiKV9tAnJkLrzKy3Gk4x4ak",
+  apiKey: firebaseWebApiKey,
   authDomain: "helmquest-565d6.firebaseapp.com",
   projectId: "helmquest-565d6",
   storageBucket: "helmquest-565d6.firebasestorage.app",

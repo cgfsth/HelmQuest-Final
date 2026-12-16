@@ -6,7 +6,7 @@ import { requireAdmin } from '../middleware/requireAdmin.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
 import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail } from '../services/accountSecurity.js';
 import { writeActivity } from '../services/activity.js';
-import { hasVerifiedEmail } from '../services/studentClassList.js';
+import { hasVerifiedEmail, needsRegistrationLink } from '../services/studentClassList.js';
 import {
   loadAdminInstructors,
   loadAdminStats,
@@ -249,7 +249,7 @@ router.put('/students/:id', async (req, res) => {
       });
     }
     
-    if (status === 'active' && studentDoc.data().emailVerifiedAt === null) {
+    if (status === 'active' && (studentDoc.data().emailVerifiedAt === null || needsRegistrationLink(studentDoc.data()))) {
       return res.status(409).json({ message: 'Wait for the student to verify their email before activating the account.' });
     }
     const updateData = {};
@@ -378,7 +378,7 @@ router.patch('/students/bulk-status', async (req, res) => {
 
     if (status === 'active') {
       const targets = await Promise.all(studentIds.map(id => db.collection('students').doc(id).get()));
-      if (targets.some(target => target.data()?.emailVerifiedAt === null)) {
+      if (targets.some(target => target.exists && (target.data().emailVerifiedAt === null || needsRegistrationLink(target.data())))) {
         return res.status(409).json({ message: 'All selected students must verify their email before activation.' });
       }
     }

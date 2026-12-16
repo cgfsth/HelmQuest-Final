@@ -1,12 +1,13 @@
 <template>
   <section class="auth-form" :aria-busy="busy">
     <p v-if="!verified" class="instructions">
-      Open the link sent to <strong>{{ email }}</strong>. Return here and select “I've Verified My Email” to finish verification.
+      Open the latest link sent to <strong>{{ email }}</strong>. Select <strong>Continue</strong>,
+      then <strong>Confirm email</strong> in HelmQuest. Return here to check your status.
     </p>
     <p v-if="status" class="auth-success" role="status">{{ status }}</p>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
     <button class="auth-signin-btn" type="button" :disabled="busy" @click="check">
-      {{ checking ? 'Checking…' : verified ? 'Check enrollment' : "I've Verified My Email" }}
+      {{ checking ? 'Checking…' : verified ? 'Check enrollment' : 'Check verification status' }}
     </button>
     <button v-if="!verified" class="auth-mode-link" type="button" :disabled="busy || secondsLeft > 0" @click="send">
       {{ secondsLeft ? `Resend Verification Email (${secondsLeft}s)` : 'Resend Verification Email' }}
@@ -61,8 +62,8 @@ async function send() {
     refreshCooldown();
     status.value = 'Verification email sent. Check your inbox and spam folder.';
   } catch (failure) {
-    error.value = failure?.code === 'auth/too-many-requests'
-      ? 'Firebase is limiting email requests. Wait a minute and try again.'
+    error.value = failure?.status
+      ? failure.message
       : 'Unable to send the verification email. Try again or sign in again if your session expired.';
   } finally {
     sending.value = false;
@@ -80,6 +81,7 @@ async function check() {
       verified.value = true;
       status.value = failure.message;
     } else {
+      if (failure?.code === 'EMAIL_NOT_VERIFIED') verified.value = false;
       error.value = failure?.message || 'Unable to check email verification. Try again.';
     }
   } finally {

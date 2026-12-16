@@ -12,7 +12,8 @@ import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 import { compareStudentRank, hasVerifiedEmail, isEnrollmentCourse, loadClassMembers, normalizeStudentId,
   searchStudentDirectory, validStudentId } from '../services/studentClassList.js';
-import { startStudentVerification, syncStudentFirebaseVerification } from '../services/studentFirebaseAuth.js';
+import { confirmStudentEmail, hasStudentConfirmation, readStudentForVerification,
+  sendStudentConfirmation, startStudentVerification } from '../services/studentFirebaseAuth.js';
 
 const { db } = firebase;
 const router = express.Router();
@@ -481,7 +482,20 @@ router.post('/login', loginLimit, async (req, res) => {
   }
 });
 
-router.post('/session', verificationLimit, async (req, res) => {
+router.post('/confirm-email', verificationLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    if (!await confirmStudentEmail(db, firebase.auth, req.body?.token)) {
+      return res.status(400).json({ message: 'This link is invalid, expired or already used. Sign in to check your email status or request a new link.' });
+    }
+    res.json({ message: 'Email confirmed. Return to your registration tab and check your verification status, or sign in again.' });
+  } catch (error) {
+    console.error('Student confirmation failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to confirm your email. Please try again.' });
+  }
+});
+
+async function requireStudentVerification(req, res, next) {
   res.set('Cache-Control', 'no-store');
   const proof = verifyStudentVerificationToken(req.body?.verificationToken);
   const idToken = req.headers.authorization?.match(/^Bearer ([^\s]+)$/i)?.[1];
@@ -492,11 +506,44 @@ router.post('/session', verificationLimit, async (req, res) => {
     if (decoded.uid !== proof.firebaseUid || decoded.firebase?.sign_in_provider !== 'custom' || !decoded.email) {
       return res.status(401).json(signInAgain);
     }
-    if (decoded.email_verified !== true) return res.status(403).json({
-      code: 'EMAIL_NOT_VERIFIED', message: 'Open the verification link in your email and check again.'
-    });
-    const profile = await syncStudentFirebaseVerification(db, proof, decoded);
+    const profile = await readStudentForVerification(db, proof, decoded.email);
     if (!profile) return res.status(401).json(signInAgain);
+    if (['inactive', 'rejected'].includes(profile.status)) {
+      return res.status(403).json({ message: 'Account disabled. Contact your instructor.' });
+    }
+    req.verification = { proof, decoded, profile, idToken };
+    next();
+  } catch (error) {
+    if (['auth/argument-error', 'auth/invalid-id-token', 'auth/id-token-expired', 'auth/id-token-revoked',
+      'auth/user-disabled', 'auth/user-not-found'].includes(error.code)) return res.status(401).json(signInAgain);
+    console.error('Firebase student verification failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to check your email. Please try again.' });
+  }
+}
+
+router.post('/send-verification', verificationLimit, requireStudentVerification, async (req, res) => {
+  const { proof, decoded, profile, idToken } = req.verification;
+  if (hasStudentConfirmation(profile, decoded.uid) && decoded.email_verified === true) {
+    return res.status(409).json({ message: 'Email already confirmed. Check your verification status.' });
+  }
+  try {
+    const sent = await sendStudentConfirmation(db, proof, decoded.email, idToken);
+    if (!sent) return res.status(429).json({ message: 'Wait one minute before requesting another email.' });
+    res.json({ sent });
+  } catch (error) {
+    console.error('Student verification email failed:', error.code || error.name);
+    res.status(503).json({ message: 'Unable to send the verification email. Please try again.' });
+  }
+});
+
+router.post('/session', verificationLimit, requireStudentVerification, async (req, res) => {
+  const { proof, decoded, profile } = req.verification;
+  try {
+    if (decoded.email_verified !== true || !hasStudentConfirmation(profile, decoded.uid)) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED', message: 'Email not confirmed yet. Open the latest email link, select Continue, then Confirm email in HelmQuest.'
+      });
+    }
     if (profile.status !== 'active') {
       return res.status(403).json(profile.status === 'pending'
         ? { code: 'ENROLLMENT_PENDING', message: 'Email verified. Give your instructor your student ID and registered email so they can enroll you in a subject. Sign in again after enrollment.' }
@@ -508,8 +555,6 @@ router.post('/session', verificationLimit, async (req, res) => {
     res.json({ sessionToken: issueSession(proof.id, 'student'), rankSettings: settings,
       student: publicStudent({ ...profile, ...studentProgressionFields(profile, settings), id: proof.id }) });
   } catch (error) {
-    if (['auth/argument-error', 'auth/invalid-id-token', 'auth/id-token-expired', 'auth/id-token-revoked',
-      'auth/user-disabled', 'auth/user-not-found'].includes(error.code)) return res.status(401).json(signInAgain);
     console.error('Firebase student session failed:', error.code || error.name);
     res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
   }

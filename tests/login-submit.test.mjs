@@ -213,6 +213,46 @@ test('approval and account-status checks still prevent restricted logins and rel
   assert.match(admin.authError.value, /Invalid admin/);
 });
 
+test('a Firebase-verified user still sees the verification screen for an unconfirmed registration', async () => {
+  const user = { emailVerified: true, uid: 'existing-user' };
+  const state = {
+    firebaseModule: { startFirebaseStudentSession: async () => user },
+    studentFirebaseSession: ref(null), authMode: ref('signin'), accountEmailToken: ref(''), authError: ref(''),
+    checkStudentVerification: () => assert.fail('Sign-in must wait for registration confirmation')
+  };
+  const start = new Function(...Object.keys(state), `
+    ${actualFunction('switchAuthMode')}
+    ${actualFunction('beginStudentVerification').replace("await import('./firebase/studentVerification.js')", 'firebaseModule')}
+    return beginStudentVerification;
+  `)(...Object.values(state));
+  const challenge = { firebaseCustomToken: 'custom', verificationToken: 'challenge', needsEmailConfirmation: true };
+  await start(challenge, true);
+  assert.equal(state.authMode.value, 'student-verification');
+  assert.equal(state.studentFirebaseSession.value.sendOnOpen, true);
+  await start(challenge);
+  assert.equal(state.authMode.value, 'student-verification');
+  assert.equal(state.studentFirebaseSession.value.sendOnOpen, false);
+});
+
+test('a verification link opens the confirmation form and clears the secret from the address bar', () => {
+  const urls = [];
+  const state = {
+    window: { location: { pathname: '/', search: '', hash: '#account=verify&role=student&token=example-secret' },
+      history: { replaceState: (_, title, url) => urls.push(url) } },
+    authMode: ref('signin'), adminLoginMode: ref(false), instructorLoginMode: ref(false),
+    authError: ref(''), accountEmailToken: ref(''), goToScreen: screen => assert.equal(screen, 'auth')
+  };
+  const open = new Function(...Object.keys(state), `
+    ${actualFunction('switchAuthMode')}
+    ${actualFunction('openAccountEmailLink')}
+    return openAccountEmailLink;
+  `)(...Object.values(state));
+  open();
+  assert.equal(state.authMode.value, 'verify');
+  assert.equal(state.accountEmailToken.value, 'example-secret');
+  assert.deepEqual(urls, ['/']);
+});
+
 test('checking student verification refreshes the token and requires a server-approved session', async () => {
   const calls = [];
   let idToken = null;
@@ -241,6 +281,32 @@ test('checking student verification refreshes the token and requires a server-ap
   approved = true;
   await check();
   assert.deepEqual(calls.at(-1), ['dashboard', 'student-id']);
+});
+
+test('the verification button stays on the email step until the server confirms the registration link', async () => {
+  const component = readFileSync(new URL('../src/components/StudentEmailVerification.vue', import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const start = component.indexOf('async function check()');
+  const code = component.slice(start, component.indexOf('\n}', start) + 2);
+  let confirmed = false;
+  const state = {
+    busy: ref(false), checking: ref(false), verified: ref(false), status: ref('Email sent'), error: ref(''),
+    props: { async checkVerification() {
+      if (!confirmed) throw Object.assign(new Error('Open the email link.'), { code: 'EMAIL_NOT_VERIFIED' });
+      throw Object.assign(new Error('Email verified.'), { code: 'ENROLLMENT_PENDING' });
+    } }
+  };
+  const check = new Function(...Object.keys(state), code + '\nreturn check;')(...Object.values(state));
+  await check();
+  await check();
+  assert.equal(state.verified.value, false);
+  assert.equal(state.status.value, '');
+  assert.equal(state.error.value, 'Open the email link.');
+  confirmed = true;
+  await check();
+  assert.equal(state.verified.value, true);
+  assert.equal(state.status.value, 'Email verified.');
+  assert.equal(state.error.value, '');
 });
 
 test('the verification screen remembers the 60-second resend delay across mounts', async () => {

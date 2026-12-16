@@ -5207,7 +5207,7 @@ const authSubmitting = ref(false);
 const authMode = ref('signin');
 const accountEmailToken = ref('');
 const accountEmailTitles = {
-  forgot: 'Forgot Password', 'student-verification': 'Verify Your Email',
+  forgot: 'Forgot Password', 'student-verification': 'Verify Your Email', verify: 'Confirm Your Email',
   reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
 };
 const signupForm = ref({ studentId: '', name: '', email: '', password: '' });
@@ -12869,7 +12869,7 @@ function switchAuthMode(mode) {
     clearStudentFirebaseSession();
   }
   authMode.value = mode;
-  if (!['reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
+  if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
 }
 
@@ -12894,8 +12894,7 @@ function openAccountEmailLink() {
   adminLoginMode.value = false;
   instructorLoginMode.value = role === 'instructor';
   accountEmailToken.value = link.get('token') || '';
-  switchAuthMode(mode === 'reset' ? 'reset' : 'signin');
-  if (mode === 'verify') authError.value = 'Sign in to request a new Firebase verification email.';
+  switchAuthMode(mode === 'sign-in' ? 'signin' : mode);
   goToScreen('auth');
 }
 
@@ -12939,18 +12938,20 @@ async function beginStudentVerification(response, sendOnOpen = false) {
   }
   const firebase = await import('./firebase/studentVerification.js');
   const user = await firebase.startFirebaseStudentSession(response.firebaseCustomToken);
-  studentFirebaseSession.value = { firebase, user, token: response.verificationToken, sendOnOpen: sendOnOpen && !user.emailVerified };
-  if (sendOnOpen || !user.emailVerified) {
+  studentFirebaseSession.value = { firebase, user, token: response.verificationToken, sendOnOpen };
+  if (sendOnOpen || response.needsEmailConfirmation || !user.emailVerified) {
     switchAuthMode('student-verification');
     return;
   }
   await checkStudentVerification();
 }
 
-function sendStudentVerification() {
+async function sendStudentVerification() {
   const session = studentFirebaseSession.value;
   if (!session) throw new Error('Sign in again to verify your email.');
-  return session.firebase.sendStudentVerificationEmail(session.user);
+  const idToken = await session.firebase.studentEmailRequestToken(session.user);
+  if (studentFirebaseSession.value !== session) return;
+  return firebaseApi.sendStudentVerificationEmail(idToken, session.token);
 }
 
 async function checkStudentVerification() {
@@ -12958,7 +12959,7 @@ async function checkStudentVerification() {
   if (!session) throw new Error('Sign in again to verify your email.');
   const idToken = await session.firebase.refreshStudentVerification(session.user);
   if (studentFirebaseSession.value !== session) return;
-  if (!idToken) throw new Error('Open the verification link in your email and check again.');
+  if (!idToken) throw new Error('Open the verification link in your email and confirm your address first.');
   const response = await firebaseApi.finishStudentLogin(idToken, session.token);
   if (studentFirebaseSession.value !== session) return;
   const studentData = response.student;

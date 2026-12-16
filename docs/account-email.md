@@ -1,6 +1,6 @@
 # Student and instructor account email
 
-- A student registers with their student ID and an `@dnsc.edu.ph` email address. HelmQuest opens **Verify Your Email** and sends the existing Firebase Auth project's verification email using its default template. After opening the link, the student selects **I've Verified My Email**. The app reloads the Firebase user and refreshes the ID token before requesting a dashboard session. **Resend Verification Email** is available after 60 seconds.
+- A student registers with their student ID and an `@dnsc.edu.ph` email address. On **Verify Your Email**, **Check verification status** only reads the registration status. Open the latest Firebase email link, choose **Continue**, then select **Confirm email** in HelmQuest. Return to the original tab and check the status or sign in again. **Resend Verification Email** is available after 60 seconds. The new link replaces the previous one.
 - After the student registers, the instructor opens **Students → Enroll a student**, enters the registered student ID and email address, and selects a published subject they teach. HelmQuest grants access to the subject once both enrollment and email verification are complete. The student opens their assigned subject from **Syllabus & Lessons**.
 - An administrator creates an instructor using the instructor's name and email. HelmQuest sends a randomly generated temporary password that expires after 48 hours. At first sign-in, the instructor can only choose a new password. The temporary password stops working after that change. An administrator can resend an invitation from Instructor Management if delivery fails.
 - A student or activated instructor can choose **Forgot password?** in their portal. Password reset links expire after 30 minutes and can be used once. An instructor who has an expired temporary password can use the same screen to request a fresh invitation.
@@ -8,13 +8,17 @@
 
 ## Configure Firebase student access
 
-The API uses the existing Firebase Admin credential to provision Firebase Auth users and issue custom tokens after checking HelmQuest credentials. The browser uses Firebase's email verification API and hosted verification page. The API validates the refreshed Firebase ID token and issues a student session only after a verified email matches the student's Firebase account and the Firestore enrollment is active. Production student demo accounts are disabled.
+Set `HELMQUEST_PUBLIC_URL` on the backend to the frontend's HTTPS URL. Add its hostname to Firebase Authentication **Settings → Authorized domains** for [verification email continuation URLs](https://firebase.google.com/docs/auth/web/passing-state-in-email-actions). Local development defaults to `http://localhost:5174` and requires localhost to be authorized. Configure `VITE_API_BASE_URL` on the frontend to reach the same backend. Deploy both changes together.
+
+The backend requests a Firebase verification email with a one-time continuation token in the URL fragment. It stores the token digest in `accountEmailActions` for up to one hour of validity. Opening the HelmQuest page shows a confirmation button. Only submitting that form with a valid token and a matching verified Firebase user records the email confirmation. Signing in and checking status cannot write verification timestamps. Dashboard access also requires an active enrollment and a refreshed Firebase ID token.
+
+Existing enrolled students retain their verification. Pending students without an assigned instructor or subject who were marked verified by the former Firebase status check must sign in and select **Resend Verification Email** once. Links issued before this change lack the registration token.
 
 Merge [student access rules](../firebase/student-access.firestore.rules) into the existing Firestore rules. Exclude the listed collections from any broader wildcard allowances, since Firestore grants access if any matching rule permits it. Student profiles and training writes go through the API. The rule checks both the verified Firebase identity and active enrollment for direct reads of a student's training records. [Firebase Auth in rules](https://firebase.google.com/docs/rules/rules-and-auth)
 
 ## Configure the sender
 
-These settings apply to password resets and instructor invitations. Student verification emails come from Firebase. On the **backend** Render service, set the variables in [backend/.env.example](../backend/.env.example).
+Student verification uses Firebase delivery and the public URL and session secret below. Password resets and instructor invitations also need Gmail or Resend. On the **backend** Render service, set the variables in [backend/.env.example](../backend/.env.example).
 
 | Variable | Value |
 | --- | --- |
@@ -37,6 +41,6 @@ Merge the [account mail rules](../firebase/account-email.firestore.rules) and [a
 
 ## Verify against the deployed system
 
-Use designated test mailboxes. Register with a DNSC address and confirm the verification screen opens automatically. Open the Firebase email link and select **I've Verified My Email**. Confirm that a verified but unapproved student stays on the verification screen, then enroll the student in a published subject and check again. Confirm that the student can open the assigned subject. Create a test instructor, show the invitation received in their mailbox, and show the required password change before access. Recover each role through Forgot Password and verify that reusing a reset link fails.
+Use designated test mailboxes. Register with a DNSC address and select **Check verification status** before opening the email. Confirm that enrollment remains blocked, including for an address previously verified in Firebase. Open the link and select **Continue**. Check again before selecting **Confirm email** and verify that the registration still shows as unconfirmed. Confirm, check again, and verify that **Check enrollment** appears. Enroll the student in a published subject and check that the student can open it. Create a test instructor, show the invitation received in their mailbox, and show the required password change before access. Recover each role through Forgot Password and verify that reusing a reset link fails.
 
 The automated tests use a test mail transport and isolated records. Actual inbox delivery requires the production sender configuration.

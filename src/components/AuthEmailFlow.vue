@@ -1,6 +1,6 @@
 <template>
   <form class="auth-form" :aria-busy="pending" @submit.prevent="submit">
-    <p class="account-instructions">{{ instructions[mode] }}</p>
+    <p v-if="!message" class="account-instructions">{{ instructions[mode] }}</p>
     <template v-if="!message">
       <label v-if="asksEmail" class="auth-field">
         <span>Email address</span>
@@ -45,13 +45,14 @@ const props = defineProps({
 });
 defineEmits(['back', 'request-new']);
 const instructions = {
+  verify: 'Confirm this email address only if you requested a HelmQuest student account.',
   forgot: props.role === 'instructor'
     ? 'Enter your registered email. If your temporary password has expired, we will send a new invitation.'
     : 'Enter the address you registered with to receive a password reset link.',
   reset: 'Choose a new password with at least 8 characters.',
   'first-password': 'Choose a new password to activate your instructor account. Your temporary password will stop working.'
 };
-const actions = { forgot: 'Send email', reset: 'Reset password', 'first-password': 'Set password' };
+const actions = { verify: 'Confirm email', forgot: 'Send email', reset: 'Reset password', 'first-password': 'Set password' };
 const asksEmail = computed(() => props.mode === 'forgot');
 const asksPassword = computed(() => props.mode === 'reset' || props.mode === 'first-password');
 const email = ref(props.initialEmail);
@@ -77,7 +78,7 @@ async function submit() {
   pending.value = true;
   try {
     const data = asksEmail.value ? { email: email.value, role: props.role }
-      : { token: props.token, newPassword: password.value };
+      : { token: props.token, ...(asksPassword.value && { newPassword: password.value }) };
     const result = await submitAccountEmailAction(props.mode, data, controller.signal);
     message.value = result.message;
     password.value = confirmation.value = '';
