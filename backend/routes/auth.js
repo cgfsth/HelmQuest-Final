@@ -79,7 +79,10 @@ router.post('/instructor-login', instructorLoginLimit, async (req, res) => {
     if (profile.firstLoginRequired === true) {
       const expiry = accountTime(profile.temporaryPasswordExpiresAt);
       if (expiry <= Date.now()) return res.status(403).json({
-        code: 'TEMPORARY_PASSWORD_EXPIRED', message: 'Your temporary password expired. Use Forgot password to request a new invitation.'
+        code: 'TEMPORARY_PASSWORD_EXPIRED', message: 'Your temporary password expired. Ask your administrator for a new invitation.'
+      });
+      if (!profile.emailVerifiedAt) return res.status(403).json({
+        code: 'INSTRUCTOR_EMAIL_UNVERIFIED', message: 'Verify your email using the link in your latest instructor invitation. If the link is missing, ask your administrator to resend it.'
       });
       return res.json({ firstPasswordToken: issueFirstPasswordToken(account.id, passwordFingerprint(profile.password), expiry) });
     }

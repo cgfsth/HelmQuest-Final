@@ -237,10 +237,10 @@ test('a Firebase-verified user still sees the verification screen for an unconfi
   assert.equal(state.studentFirebaseSession.value.sendOnOpen, false);
 });
 
-test('a verification link opens the confirmation form and clears the secret from the address bar', () => {
+for (const role of ['student', 'instructor']) test(`${role} verification opens the confirmation form and clears the secret from the address bar`, () => {
   const urls = [];
   const state = {
-    window: { location: { pathname: '/', search: '', hash: '#account=verify&role=student&token=example-secret' },
+    window: { location: { pathname: '/', search: '', hash: `#account=verify&role=${role}&token=example-secret` },
       history: { replaceState: (_, title, url) => urls.push(url) } },
     authMode: ref('signin'), adminLoginMode: ref(false), instructorLoginMode: ref(false),
     authError: ref(''), accountEmailToken: ref(''), goToScreen: screen => assert.equal(screen, 'auth')
@@ -253,6 +253,7 @@ test('a verification link opens the confirmation form and clears the secret from
   open();
   assert.equal(state.authMode.value, 'verify');
   assert.equal(state.accountEmailToken.value, 'example-secret');
+  assert.equal(state.instructorLoginMode.value, role === 'instructor');
   assert.deepEqual(urls, ['/']);
 });
 

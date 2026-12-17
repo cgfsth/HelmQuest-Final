@@ -12882,8 +12882,7 @@ function openAccountEmailLink() {
   const link = new URLSearchParams(window.location.hash.slice(1));
   const mode = link.get('account');
   const role = link.get('role');
-  if (!['student', 'instructor'].includes(role) || !['verify', 'reset', 'sign-in'].includes(mode) ||
-      (mode === 'verify' && role !== 'student')) return;
+  if (!['student', 'instructor'].includes(role) || !['verify', 'reset', 'sign-in'].includes(mode)) return;
   window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   adminLoginMode.value = false;
   instructorLoginMode.value = role === 'instructor';

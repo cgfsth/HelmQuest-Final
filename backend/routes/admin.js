@@ -4,7 +4,7 @@ import bcrypt from 'bcrypt';
 import { db } from '../config/firebase-admin.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
-import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail } from '../services/accountSecurity.js';
+import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 import { writeActivity } from '../services/activity.js';
 import { hasVerifiedEmail, needsRegistrationLink } from '../services/studentClassList.js';
 import {
@@ -61,7 +61,13 @@ router.post('/instructors', async (req, res) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = normalizeAccountEmail(req.body?.email);
-    if (!name || !validAccountEmail(email)) return res.status(400).json({ message: 'Enter the instructor name and a valid email.' });
+    const temporaryPassword = req.body?.temporaryPassword;
+    if (!name || !validAccountEmail(email) || !email.endsWith('@dnsc.edu.ph')) {
+      return res.status(400).json({ message: 'Enter the instructor name and a valid DNSC email (@dnsc.edu.ph).' });
+    }
+    if (temporaryPassword !== undefined && (!validAccountPassword(temporaryPassword) || temporaryPassword !== temporaryPassword.trim() || /[\r\n]/.test(temporaryPassword))) {
+      return res.status(400).json({ message: 'Use at least 8 characters, up to 72 UTF-8 bytes, without leading or trailing spaces.' });
+    }
     if (await findAccountByEmail(db, 'instructor', email)) return res.status(409).json({ message: 'Email already registered.' });
     const profile = {
       name, email, role: 'instructor', status: 'active',
@@ -79,14 +85,14 @@ router.post('/instructors', async (req, res) => {
     req.activityRecorded = true;
     let emailSent = false;
     try {
-      emailSent = await emailFlows.sendInstructorInvitation(ref.id);
+      emailSent = await emailFlows.sendInstructorInvitation(ref.id, { temporaryPassword });
     } catch (error) {
       console.error('Instructor invitation email failed:', emailFailure(error));
     }
     res.status(201).json({ emailSent,
-      message: emailSent ? 'Instructor created and temporary credentials emailed.'
+      message: emailSent ? 'Verification link and temporary password sent. Both expire in 48 hours.'
         : 'Instructor created, but email delivery failed. Use Resend invitation to try again.',
-      instructor: publicInstructor({ ...profile, id: ref.id })
+      instructor: publicInstructor({ ...(await ref.get()).data(), id: ref.id })
     });
   } catch (error) {
     console.error('Create instructor failed:', error.code || error.name);
@@ -152,7 +158,7 @@ router.patch('/instructors/:id/status', async (req, res) => {
     });
     
     res.json({
-      message: `Instructor ${status === 'active' ? 'activated' : 'deactivated'} successfully`
+      message: `Instructor account ${status === 'active' ? 'enabled' : 'disabled'}.`
     });
     
   } catch (error) {

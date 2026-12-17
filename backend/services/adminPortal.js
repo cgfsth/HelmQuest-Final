@@ -66,7 +66,11 @@ export function publicInstructor(instructor = {}) {
     email: instructor.email || '',
     role: instructor.role || 'instructor',
     status: instructor.status || 'active',
-    ...(instructor.firstLoginRequired === true ? { firstLoginRequired: true } : {}),
+    ...(instructor.firstLoginRequired === true ? {
+      firstLoginRequired: true,
+      emailVerifiedAt: isoDate(instructor.emailVerifiedAt),
+      temporaryPasswordExpiresAt: isoDate(instructor.temporaryPasswordExpiresAt)
+    } : {}),
     createdAt: isoDate(instructor.createdAt),
     updatedAt: isoDate(instructor.updatedAt)
   };
@@ -155,7 +159,8 @@ export function buildAdminStats({
   };
   const instructorStats = {
     total: instructors.length,
-    active: instructors.filter(instructor => !instructor.status || instructor.status === 'active').length,
+    active: instructors.filter(instructor => instructor.firstLoginRequired !== true &&
+      (!instructor.status || instructor.status === 'active')).length,
     inactive: attention.inactiveInstructors
   };
 

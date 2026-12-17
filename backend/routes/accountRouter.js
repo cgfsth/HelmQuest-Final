@@ -20,18 +20,25 @@ export function createAccountRouter({ db, now = Date.now, send }) {
     if (!accountCollection(role) || !validAccountEmail(email)) return res.status(400).json({ message: 'Enter a valid account email.' });
     try {
       const account = await findAccountByEmail(db, role, email);
-      if (account) {
-        if (role === 'instructor' && account.data().firstLoginRequired === true) {
-          await emailFlows.sendInstructorInvitation(account.id, { requireExpired: true });
-        } else {
-          await emailFlows.sendPasswordReset(role, account.id);
-        }
-      }
+      if (account) await emailFlows.sendPasswordReset(role, account.id);
     } catch (error) {
       // Public requests use the same response for every address.
       console.error('Account email request failed:', emailFailure(error));
     }
     res.status(202).json({ message: emailAcknowledgement });
+  });
+
+  router.post('/confirm-instructor-email', passwordRequestLimit, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      if (!await emailFlows.confirmInstructorEmail(req.body?.token)) {
+        return res.status(400).json({ message: 'This link is invalid, expired, or already used. Check your latest invitation or contact your administrator.' });
+      }
+      res.json({ message: 'Email verified. Sign in with the temporary password from your latest invitation to set your own password.' });
+    } catch (error) {
+      console.error('Instructor verification failed:', error.code || error.name);
+      res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
+    }
   });
 
   router.post('/reset-password', passwordRequestLimit, async (req, res) => {

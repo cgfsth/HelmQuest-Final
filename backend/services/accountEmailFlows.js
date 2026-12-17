@@ -15,6 +15,10 @@ function resetReference(db, role, id) {
   return db.collection('accountEmailActions').doc(digest(`${role}:${id}:reset`));
 }
 
+function instructorVerificationReference(db, id) {
+  return db.collection('accountEmailActions').doc(digest(`instructor:${id}:verify`));
+}
+
 function canResetPassword(profile) {
   return allowedAccountLogin(profile) && (profile.status === 'active' || !profile.status || profile.status === 'pending');
 }
@@ -96,25 +100,37 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
     });
   }
 
-  async function sendInstructorInvitation(accountId, { requireExpired = false } = {}) {
+  async function sendInstructorInvitation(accountId, { temporaryPassword = randomBytes(18).toString('base64url') } = {}) {
     const ref = db.collection('instructor').doc(accountId);
-    const temporaryPassword = randomBytes(18).toString('base64url');
+    const action = instructorVerificationReference(db, accountId);
+    const secret = randomBytes(32).toString('base64url');
+    const token = Buffer.from(accountId).toString('base64url') + '.' + secret;
     const hash = await bcrypt.hash(temporaryPassword, 10);
-    const time = now();
-    const link = accountLink({ account: 'sign-in', role: 'instructor' });
-    const email = await db.runTransaction(async transaction => {
+    const invitation = await db.runTransaction(async transaction => {
       const profile = (await transaction.get(ref)).data();
+      const time = now();
       if (!profile || profile.status === 'inactive' || profile.firstLoginRequired !== true ||
-          profile.inviteSentAt > time - RESEND_DELAY ||
-          (requireExpired && accountTime(profile.temporaryPasswordExpiresAt) > time)) return null;
-      transaction.update(ref, { password: hash, temporaryPasswordExpiresAt: new Date(time + TEMPORARY_LIFETIME), inviteSentAt: time });
-      return normalizeAccountEmail(profile.email);
+          profile.inviteSentAt > time - RESEND_DELAY) return null;
+      const email = normalizeAccountEmail(profile.email);
+      const expiresAt = new Date(time + TEMPORARY_LIFETIME);
+      const needsVerification = !profile.emailVerifiedAt;
+      if (needsVerification) {
+        transaction.set(action, { email, digest: digest(secret), passwordVersion: digest(hash), expiresAt });
+      }
+      transaction.update(ref, { password: hash, temporaryPasswordExpiresAt: expiresAt, inviteSentAt: time });
+      return { email, needsVerification };
     });
-    if (!email) return false;
+    if (!invitation) return false;
+    const { email, needsVerification } = invitation;
     try {
       await send(email, {
-        subject: 'Your HelmQuest instructor account', button: 'Open Instructor Console', link, temporaryPassword,
-        message: 'Sign in using this email address and the temporary password below within 48 hours. You will be asked to choose a new password before opening the instructor dashboard.'
+        subject: 'Your HelmQuest instructor account', temporaryPassword,
+        button: needsVerification ? 'Verify email' : 'Open Instructor Console',
+        link: accountLink(needsVerification ? { account: 'verify', role: 'instructor', token }
+          : { account: 'sign-in', role: 'instructor' }),
+        message: (needsVerification ? 'Open the link and select Confirm email. ' : '') +
+          'Sign in as ' + email + ' with the temporary password below and choose a personal password within 48 hours. ' +
+          'Use only the latest invitation. If it expires, contact your administrator.'
       });
       return true;
     } catch (error) {
@@ -123,6 +139,7 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
           const profile = (await transaction.get(ref)).data();
           if (profile?.password === hash && profile.firstLoginRequired === true) {
             transaction.update(ref, { password: null, temporaryPasswordExpiresAt: null, inviteSentAt: null });
+            transaction.delete(action);
           }
         });
       } catch (cleanupError) {
@@ -132,20 +149,41 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
     }
   }
 
+  async function confirmInstructorEmail(token) {
+    if (typeof token !== 'string' || token.length > 600 || !/^[\w-]+\.[\w-]{43}$/.test(token)) return false;
+    const [encodedId, secret] = token.split('.');
+    const id = Buffer.from(encodedId, 'base64url').toString();
+    if (!id || id.includes('/') || id === '.' || id === '..') return false;
+    const ref = db.collection('instructor').doc(id);
+    const action = instructorVerificationReference(db, id);
+    return db.runTransaction(async transaction => {
+      const [account, saved] = await Promise.all([transaction.get(ref), transaction.get(action)]);
+      const profile = account.data(), proof = saved.data();
+      const time = now();
+      if (!profile?.password || profile.status === 'inactive' || profile.firstLoginRequired !== true ||
+          profile.emailVerifiedAt || !proof || proof.digest !== digest(secret) ||
+          proof.email !== normalizeAccountEmail(profile.email) || proof.passwordVersion !== digest(profile.password) ||
+          accountTime(proof.expiresAt) <= time || accountTime(profile.temporaryPasswordExpiresAt) <= time) return false;
+      transaction.update(ref, { emailVerifiedAt: new Date(time) });
+      transaction.delete(action);
+      return true;
+    });
+  }
+
   async function completeFirstPassword(session, newPassword) {
     const account = db.collection('instructor').doc(session.id);
     const snapshot = (await account.get()).data();
-    if (!snapshot || digest(snapshot.password) !== session.passwordVersion || snapshot.firstLoginRequired !== true ||
+    if (!snapshot?.emailVerifiedAt || digest(snapshot.password) !== session.passwordVersion || snapshot.firstLoginRequired !== true ||
         snapshot.status === 'inactive' || accountTime(snapshot.temporaryPasswordExpiresAt) <= now()) return 'expired';
     if (await bcrypt.compare(newPassword, snapshot.password)) return 'same-password';
     const password = await bcrypt.hash(newPassword, 10);
     return db.runTransaction(async transaction => {
       const profile = (await transaction.get(account)).data();
       const time = now();
-      if (!profile || digest(profile.password) !== session.passwordVersion || profile.firstLoginRequired !== true ||
+      if (!profile?.emailVerifiedAt || digest(profile.password) !== session.passwordVersion || profile.firstLoginRequired !== true ||
           profile.status === 'inactive' || accountTime(profile.temporaryPasswordExpiresAt) <= time || session.expiresAt <= time) return 'expired';
       transaction.update(account, {
-        password, passwordChangedAt: new Date(time), emailVerifiedAt: new Date(time),
+        password, passwordChangedAt: new Date(time),
         firstLoginRequired: false, temporaryPasswordExpiresAt: null
       });
       passwordNotice(db, transaction, { role: 'instructor', id: session.id, name: profile.name }, 'Activate instructor account');
@@ -153,7 +191,7 @@ export function createAccountEmailFlows({ db, send = sendAccountEmail, now = Dat
     });
   }
 
-  return { sendPasswordReset, consumePasswordReset, sendInstructorInvitation, completeFirstPassword };
+  return { sendPasswordReset, consumePasswordReset, sendInstructorInvitation, confirmInstructorEmail, completeFirstPassword };
 }
 
 export function emailFailure(error) {

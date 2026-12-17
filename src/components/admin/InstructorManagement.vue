@@ -42,7 +42,7 @@
             <tr>
               <th>Instructor</th>
               <th>Status</th>
-              <th>Assigned Students</th>
+              <th>Students</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -58,10 +58,16 @@
                 </div>
               </td>
               <td data-label="Status">
-                <span :class="['status-badge', `status-${normalizedStatus(instructor.status)}`]">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  {{ instructor.status !== 'inactive' && instructor.firstLoginRequired ? 'Awaiting setup' : statusLabel(instructor.status) }}
-                </span>
+                <div>
+                  <span :class="['status-badge', 'status-' + accountState(instructor)]">
+                    <span class="status-dot" aria-hidden="true"></span>
+                    {{ statusLabels[accountState(instructor)] }}
+                  </span>
+                  <small v-if="instructor.temporaryPasswordExpiresAt && instructor.status !== 'inactive'" class="expiry">
+                    {{ accountState(instructor) === 'expired' ? 'Expired' : 'Expires' }}
+                    {{ expiryFormat.format(new Date(instructor.temporaryPasswordExpiresAt)) }}
+                  </small>
+                </div>
               </td>
               <td data-label="Assigned Students">
                 <div class="student-count-cell">
@@ -73,8 +79,9 @@
                 <div class="row-actions">
                   <button type="button" class="action-button" @click="openEditForm(instructor)">Edit</button>
                   <button v-if="instructor.firstLoginRequired && instructor.status !== 'inactive'" type="button"
-                    class="action-button" :disabled="invitationBusyId === instructor.id" @click="resendInvitation(instructor)">
-                    {{ invitationBusyId === instructor.id ? 'Sending?' : 'Resend invitation' }}
+                    class="action-button" :disabled="!!invitationBusyId" @click="resendInvitation(instructor)"
+                    title="Send a new temporary password and replace the previous invitation">
+                    {{ invitationBusyId === instructor.id ? 'Sending…' : invitationLabel(instructor) }}
                   </button>
                   <button
                     type="button"
@@ -82,7 +89,7 @@
                     :disabled="statusBusyId === instructor.id"
                     @click="toggleStatus(instructor)"
                   >
-                    {{ statusBusyId === instructor.id ? 'Saving...' : (normalizedStatus(instructor.status) === 'active' ? 'Deactivate' : 'Activate') }}
+                    {{ statusBusyId === instructor.id ? 'Saving...' : (normalizedStatus(instructor.status) === 'active' ? 'Disable' : 'Enable') }}
                   </button>
                   <button
                     type="button"
@@ -132,25 +139,44 @@
           <input v-model.trim="form.name" type="text" required placeholder="Full name" />
         </label>
         <label>
-          <span>Email</span>
+          <span>{{ isEditing ? 'Email' : 'DNSC email' }}</span>
           <input
             v-model.trim="form.email"
             type="email"
+            maxlength="254"
+            autocomplete="off"
             required
             :disabled="isEditing"
             :placeholder="isEditing ? 'Email cannot be changed' : 'name@dnsc.edu.ph'"
           />
         </label>
-        <p v-if="!isEditing" class="confirm-copy">
-          HelmQuest sends the instructor a temporary password by email. They set a new password before entering the dashboard.
-        </p>
+        <template v-if="!isEditing">
+          <div class="password-field">
+            <div class="password-heading">
+              <label for="instructor-temporary-password">Temporary password</label>
+              <button class="generate" type="button" :disabled="saving" @click="generatePassword">Generate password</button>
+            </div>
+            <div class="password-input">
+              <input id="instructor-temporary-password" v-model="temporaryPassword" :type="revealPassword ? 'text' : 'password'"
+                required minlength="8" maxlength="72" placeholder="At least 8 characters" autocomplete="new-password"
+                :disabled="saving" spellcheck="false" />
+              <button type="button" :aria-pressed="revealPassword" @click="revealPassword = !revealPassword">
+                {{ revealPassword ? 'Hide' : 'Show' }}
+              </button>
+            </div>
+          </div>
+          <div class="invitation-note">
+            <strong>Invitation valid for 48 hours</strong>
+            <p>We’ll email the verification link and temporary password. The instructor must verify their email and set a new password before opening the dashboard.</p>
+          </div>
+        </template>
 
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
 
         <footer class="modal-actions">
           <button type="button" class="button button-secondary" :disabled="saving" @click="closeModal">Cancel</button>
           <button type="submit" class="button button-primary" :disabled="saving">
-            {{ saving ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create Account') }}
+            {{ saving ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create & Send Invitation') }}
           </button>
         </footer>
       </form>
@@ -200,6 +226,10 @@ const searchQuery = ref('');
 const showModal = ref(false);
 const isEditing = ref(false);
 const form = ref({ id: '', name: '', email: '' });
+const temporaryPassword = ref('');
+const revealPassword = ref(false);
+const currentTime = ref(Date.now());
+let expiryTimer;
 const formError = ref('');
 const saving = ref(false);
 const invitationBusyId = ref('');
@@ -278,11 +308,38 @@ function normalizedStatus(status) {
   return status === 'inactive' ? 'inactive' : 'active';
 }
 
-function statusLabel(status) {
-  return normalizedStatus(status) === 'active' ? 'Active' : 'Inactive';
+const statusLabels = {
+  active: 'Active', inactive: 'Disabled', pending: 'Pending Verification',
+  verified: 'Password Change Required', expired: 'Password Expired', unsent: 'Invitation Not Sent'
+};
+const expiryFormat = new Intl.DateTimeFormat('en-PH', {
+  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone: 'Asia/Manila'
+});
+
+function accountState(instructor) {
+  if (instructor.status === 'inactive') return 'inactive';
+  if (!instructor.firstLoginRequired) return 'active';
+  if (!instructor.temporaryPasswordExpiresAt) return 'unsent';
+  if (Date.parse(instructor.temporaryPasswordExpiresAt) <= currentTime.value) return 'expired';
+  return instructor.emailVerifiedAt ? 'verified' : 'pending';
+}
+
+function invitationLabel(instructor) {
+  const state = accountState(instructor);
+  if (state === 'unsent') return 'Resend invitation';
+  return state === 'pending' ? 'Resend Verification' : 'Reset & Resend';
+}
+
+function generatePassword() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  temporaryPassword.value = Array.from(bytes, byte => alphabet[byte & 63]).join('');
+  revealPassword.value = false;
 }
 
 function openAddForm() {
+  temporaryPassword.value = '';
+  revealPassword.value = false;
   isEditing.value = false;
   form.value = { id: '', name: '', email: '' };
   formError.value = '';
@@ -298,6 +355,7 @@ function openEditForm(instructor) {
 
 function closeModal() {
   if (saving.value) return;
+  temporaryPassword.value = '';
   showModal.value = false;
   formError.value = '';
 }
@@ -307,15 +365,23 @@ async function saveInstructor() {
   formError.value = '';
   try {
     const editing = isEditing.value;
+    if (!editing && !form.value.email.toLowerCase().endsWith('@dnsc.edu.ph')) {
+      throw new Error('Use the instructor’s DNSC email address (@dnsc.edu.ph).');
+    }
+    if (!editing && (temporaryPassword.value !== temporaryPassword.value.trim() ||
+        new TextEncoder().encode(temporaryPassword.value).length > 72)) {
+      throw new Error('Use up to 72 UTF-8 bytes without leading or trailing spaces.');
+    }
     const body = {
       name: form.value.name,
-      ...(editing ? {} : { email: form.value.email })
+      ...(editing ? {} : { email: form.value.email, temporaryPassword: temporaryPassword.value })
     };
     const response = await fetchWithTimeout(
       editing ? `${API_BASE}/instructors/${encodeURIComponent(form.value.id)}` : `${API_BASE}/instructors`,
       { method: editing ? 'PUT' : 'POST', headers: adminHeaders(true), body: JSON.stringify(body) }
     );
     const data = await responseData(response, 'The instructor account could not be saved.');
+    temporaryPassword.value = '';
     showModal.value = false;
     showToast(data.message || (editing ? 'Instructor updated.' : 'Instructor created.'), data.emailSent === false ? 'error' : 'success');
     await loadInstructors();
@@ -339,6 +405,7 @@ async function resendInvitation(instructor) {
     showToast(error.message, 'error');
   } finally {
     invitationBusyId.value = '';
+    await loadInstructors();
   }
 }
 
@@ -403,8 +470,12 @@ function showToast(message, type = 'success') {
   toastTimer = setTimeout(() => { toast.value.show = false; }, 3200);
 }
 
-onMounted(loadInstructors);
+onMounted(() => {
+  loadInstructors();
+  expiryTimer = setInterval(() => { currentTime.value = Date.now(); }, 15000);
+});
 onBeforeUnmount(() => {
+  clearInterval(expiryTimer);
   loadController?.abort();
   clearTimeout(toastTimer);
 });
@@ -447,9 +518,9 @@ onBeforeUnmount(() => {
 .table-shell { overflow: hidden; border: 1px solid #24435f; border-radius: 11px; background: rgba(6, 18, 35, .55); }
 .management-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .management-table th { padding: 11px 13px; color: #91a9c2; background: #0d2239; font-size: .69rem; letter-spacing: .06em; text-align: left; text-transform: uppercase; }
-.management-table th:nth-child(1) { width: 35%; }
-.management-table th:nth-child(2) { width: 14%; }
-.management-table th:nth-child(3) { width: 17%; }
+.management-table th:nth-child(1) { width: 29%; }
+.management-table th:nth-child(2) { width: 24%; }
+.management-table th:nth-child(3) { width: 13%; }
 .management-table th:nth-child(4) { width: 34%; }
 .management-table td { padding: 13px; border-top: 1px solid rgba(42, 72, 99, .62); vertical-align: middle; }
 .management-table tbody tr:hover { background: rgba(20, 55, 82, .35); }
@@ -460,7 +531,11 @@ onBeforeUnmount(() => {
 .person-copy strong { color: #f6f9fd; font-size: .88rem; }
 .person-copy small { color: #87a0ba; font-size: .72rem; }
 .status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid; border-radius: 999px; font-size: .7rem; font-weight: 800; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.status-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.status-pending { color: #ffd182; background: #392e21; border-color: #745534; }
+.status-verified { color: #91dfff; background: #102f49; border-color: #225980; }
+.status-unsent, .status-expired { color: #ffabb8; background: #371f32; border-color: #76354c; }
+.expiry { display: block; margin-top: 5px; font-size: .69rem; color: #a5bdd7; }
 .status-active { color: #42e7a5; background: rgba(17, 114, 78, .18); border-color: rgba(66, 231, 165, .34); }
 .status-inactive { color: #a5b4c6; background: rgba(94, 111, 132, .14); border-color: rgba(165, 180, 198, .28); }
 .student-count-cell { display: flex; align-items: baseline; gap: 5px; }
@@ -484,7 +559,16 @@ onBeforeUnmount(() => {
 .modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .close-button { width: 32px; height: 32px; color: #b5c9dc; background: #112b46; border-color: #2a516f; font-size: 1.2rem; }
 .account-form { display: grid; gap: 15px; margin-top: 18px; }
-.account-form > label { display: grid; gap: 6px; color: #a8bdd4; font-size: .74rem; }
+.account-form > label, .password-field { min-width: 0; display: grid; gap: 6px; color: #bdd1e6; font-size: .8rem; }
+.password-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+.password-input { position: relative; }
+.password-input input { padding-right: 62px; }
+.generate, .password-input button { color: #78d7ff; border: none; background: transparent; padding: 0; font: inherit; cursor: pointer; }
+.password-input button { position: absolute; right: 12px; inset-block: 0; }
+.invitation-note { padding: 13px 15px; background: #0e2b45; border: 1px solid #245576; border-radius: 9px; font-size: .8rem; line-height: 1.5; }
+.invitation-note strong { color: #9ee3ff; }
+.invitation-note p { margin: 4px 0 0; color: #bfd1e6; }
+.account-form .modal-actions { margin-top: 3px; }
 .form-error { margin: 0; padding: 10px 12px; color: #ffabb8; background: rgba(119, 24, 42, .3); border: 1px solid rgba(244, 83, 107, .45); border-radius: 8px; font-size: .78rem; }
 .modal-actions { justify-content: flex-end; margin-top: 18px; }
 .confirm-copy { color: #afc0d2; line-height: 1.55; }

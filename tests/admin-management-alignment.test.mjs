@@ -27,7 +27,7 @@ test('admin management components compile and attach the signed administrator se
 
 test('instructor removal is explicit and blocked while students are assigned', () => {
   assert.match(instructor, />Edit<\/button>/);
-  assert.match(instructor, /'Deactivate' : 'Activate'/);
+  assert.match(instructor, /'Disable' : 'Enable'/);
   assert.match(instructor, />\s*Remove\s*<\/button>/);
   assert.match(instructor, /:disabled="Number\(instructor\.studentCount\) > 0"/);
   assert.match(instructor, /Transfer students before removal\./);

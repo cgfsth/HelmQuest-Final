@@ -51,6 +51,7 @@ export function loginAdmin(email, password) {
 
 const emailPaths = {
   verify: '/students/confirm-email',
+  'verify-instructor': '/auth/confirm-instructor-email',
   forgot: '/auth/forgot-password',
   reset: '/auth/reset-password',
   'first-password': '/auth/first-password'

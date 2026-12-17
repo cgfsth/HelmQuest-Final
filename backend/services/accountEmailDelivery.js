@@ -22,7 +22,7 @@ export function accountLink(parameters, base = process.env.HELMQUEST_PUBLIC_URL 
 
 export function renderAccountEmail({ subject, message, button, link, temporaryPassword }) {
   const credential = temporaryPassword
-    ? `<p style="background:#e8f4fb;padding:12px 16px;border-radius:8px">Temporary password<br><strong style="color:#123956;font-family:monospace">${escape(temporaryPassword)}</strong></p>` : '';
+    ? `<p style="background:#e8f4fb;padding:12px 16px;border-radius:8px">Temporary password<br><strong style="color:#123956;font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere">${escape(temporaryPassword)}</strong></p>` : '';
   const action = link && button
     ? `<p><a href="${escape(link)}" style="display:inline-block;padding:11px 17px;background:#14668f;border-radius:8px;color:white;text-decoration:none;font-weight:bold">${escape(button)}</a></p>` : '';
   const details = [

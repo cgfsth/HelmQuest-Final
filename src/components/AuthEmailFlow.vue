@@ -28,7 +28,7 @@
       Request a new email
     </button>
     <button class="auth-mode-link" type="button" :disabled="pending" @click="$emit('back')">
-      Back to sign in
+      {{ message && role === 'instructor' ? 'Go to instructor sign in' : 'Back to sign in' }}
     </button>
   </form>
 </template>
@@ -45,9 +45,11 @@ const props = defineProps({
 });
 defineEmits(['back', 'request-new']);
 const instructions = {
-  verify: 'Confirm this email address only if you requested a HelmQuest student account.',
+  verify: props.role === 'instructor'
+    ? 'Confirm your email to accept the instructor invitation. You will need the temporary password from the same email to sign in.'
+    : 'Confirm this email address only if you requested a HelmQuest student account.',
   forgot: props.role === 'instructor'
-    ? 'Enter your registered email. If your temporary password has expired, we will send a new invitation.'
+    ? 'Enter your email to reset your personal password. If you still need a temporary password, ask your administrator to resend the invitation.'
     : 'Enter the address you registered with to receive a password reset link.',
   reset: 'Choose a new password with at least 8 characters.',
   'first-password': 'Choose a new password to activate your instructor account. Your temporary password will stop working.'
@@ -79,7 +81,8 @@ async function submit() {
   try {
     const data = asksEmail.value ? { email: email.value, role: props.role }
       : { token: props.token, ...(asksPassword.value && { newPassword: password.value }) };
-    const result = await submitAccountEmailAction(props.mode, data, controller.signal);
+    const action = props.mode === 'verify' && props.role === 'instructor' ? 'verify-instructor' : props.mode;
+    const result = await submitAccountEmailAction(action, data, controller.signal);
     message.value = result.message;
     password.value = confirmation.value = '';
   } catch (failure) {
