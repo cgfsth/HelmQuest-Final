@@ -110,22 +110,37 @@ export async function importClassList(db, instructorId, syllabusId, input) {
   });
 }
 
-export async function readClassList(db, instructorId, syllabusId) {
-  await checkCourse(db, { get: ref => ref.get() }, instructorId, syllabusId);
-  const snapshot = await roster(db).where('instructorId', '==', instructorId).where('syllabusId', '==', syllabusId).get();
-  const entries = snapshot.docs.map(doc => doc.data());
+async function describeEntries(db, entries) {
   const accounts = await studentAccounts(db, entries.map(entry => entry.studentId));
   return entries.map(entry => {
     const { studentId, name, email } = entry;
     const account = accounts.get(studentId);
     const profile = account?.data();
     const matched = account && eligible(entry, account.id, profile);
-    const enrolled = matched && ownerOf(profile) === instructorId && profile.enrolledSyllabusId === syllabusId &&
+    const enrolled = matched && ownerOf(profile) === entry.instructorId && profile.enrolledSyllabusId === entry.syllabusId &&
       profile.status === 'active' && hasConfirmedRegistration(profile);
     const status = enrolled ? 'Enrolled' : matched && !hasConfirmedRegistration(profile) ? 'Awaiting verification'
       : account === undefined && !entry.accountId ? 'Awaiting signup' : 'Needs review';
-    return { studentId, name, email: enrolled ? profile.email : email, status, removable: !entry.accountId };
+    return { studentId, name, email: enrolled ? profile.email : email, status, removable: !entry.accountId,
+      enrolledSyllabusId: entry.syllabusId };
   }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function readClassList(db, instructorId, syllabusId) {
+  await checkCourse(db, { get: ref => ref.get() }, instructorId, syllabusId);
+  const snapshot = await roster(db).where('instructorId', '==', instructorId).where('syllabusId', '==', syllabusId).get();
+  return describeEntries(db, snapshot.docs.map(doc => doc.data()));
+}
+
+// Keep imported rows separate from actual accounts and their training records.
+export async function loadUnenrolledEntries(db, instructorId, students) {
+  const snapshot = await roster(db).where('instructorId', '==', instructorId).get();
+  const visible = students.filter(student => !['pending', 'rejected'].includes(student.status));
+  const accounts = new Set(visible.map(student => student.id));
+  const ids = new Set(visible.map(idOf));
+  const entries = snapshot.docs.map(doc => doc.data()).filter(entry =>
+    !accounts.has(entry.accountId) && !ids.has(entry.studentId));
+  return describeEntries(db, entries);
 }
 
 // Remove the claimed entry in the same transaction as a deletion or transfer.

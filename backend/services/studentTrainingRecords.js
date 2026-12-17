@@ -3,6 +3,7 @@ import { canonicalMissionId, hasMissionCompletion } from './missionRewards.js';
 import { loadRankSettings } from './progression.js';
 import { canViewMission } from '../../shared/missionAccess.js';
 import { loadClassMembers } from './studentClassList.js';
+import { loadUnenrolledEntries } from './classRoster.js';
 
 const number = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const time = value => value == null ? 0 : value?.toMillis?.() || new Date(value?.toDate?.() ?? value).getTime() || 0;
@@ -106,9 +107,11 @@ export async function loadInstructorStudentManagement(db, instructorId) {
       db.collection('mission_score').where('studentId', 'in', ids).get(), db.collection('quiz_score').where('studentId', 'in', ids).get()
     ]));
   }
-  const scores = await Promise.all(batches);
+  const [scores, rosterEntries] = await Promise.all([
+    Promise.all(batches), loadUnenrolledEntries(db, instructorId, students)
+  ]);
   const missionScores = scores.flatMap(([snapshot]) => records(snapshot));
   const quizScores = scores.flatMap(([, snapshot]) => records(snapshot));
   return { students: students.map(student => buildStudentTrainingRecord({ student, ...data, rankSettings, missionScores, quizScores }))
-    .sort((a, b) => a.name.localeCompare(b.name)), awaitingVerification, rankSettings };
+    .sort((a, b) => a.name.localeCompare(b.name)), rosterEntries, awaitingVerification, rankSettings };
 }

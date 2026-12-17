@@ -9,6 +9,7 @@ const router = express.Router();
 const publicProfile = ({ password, ...profile }) => profile;
 
 router.get('/:id/student-management', requireMissionUser, requireOwnClass, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const data = await loadInstructorStudentManagement(db, req.params.id);
     if (!data) return res.status(404).json({ error: 'Not Found', message: 'Instructor not found' });

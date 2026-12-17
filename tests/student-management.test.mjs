@@ -31,7 +31,8 @@ function page(api) {
   const scope = Vue.effectScope();
   const bindings = scope.run(() => new Function(...Object.keys(dependencies), `${bindingsSource}\n${detailSource}\n${csvSource}
     return { studentManagement, studentManagementLoading, studentManagementError, studentSearch, studentStatusFilter,
-      classSubjectId, awaitingVerification, managedStudents, filteredManagedStudents, fetchStudentManagement, studentDetailLoading, studentDetailError,
+      classSubjectId, awaitingVerification, managedStudents, enrolledStudentCount, filteredManagedStudents, fetchStudentManagement,
+      showImportedStudents, removeImportedStudent, removingEntry, studentDetailLoading, studentDetailError,
       openStudentDetail, loadStudentDetailData, closeStudentDetail, buildStudentManagementCsv };`)(...Object.values(dependencies)));
   const setup = () => ({ ...dependencies, ...bindings, exportStudentRecords() {}, confirmRemoveStudent() {}, formatSessionDate: value => value });
   return { ...dependencies, ...bindings, scope,
@@ -81,6 +82,44 @@ test('one class list includes existing students and respects subject assignments
     assert.doesNotMatch(await view.html(), /waiting@example.test|Student One/);
     view.classSubjectId.value = '';
     assert.equal(view.managedStudents.value.length, 6);
+  } finally { view.scope.stop(); }
+});
+
+test('imported students appear immediately in the main table, search, subject filters and CSV before enrollment', async () => {
+  const entry = { name: 'New Cadet', studentId: '2023-90011', email: '', status: 'Awaiting signup',
+    enrolledSyllabusId: 'nav', removable: true };
+  const response = { students: [student], rosterEntries: [entry,
+    { ...entry, name: 'Waiting Cadet', studentId: '2023-90012', status: 'Awaiting verification', enrolledSyllabusId: 'other' }] };
+  const view = page({ getInstructorStudentManagement: async () => structuredClone(response) });
+  try {
+    view.studentSearch.value = 'previous search';
+    view.studentStatusFilter.value = 'active';
+    await view.showImportedStudents();
+    const html = await view.html();
+    assert.match(html, /class="student-count">3</);
+    assert.match(html, /New Cadet/);
+    assert.match(html, /Waiting Cadet/);
+    assert.match(html, /Enrolled students: 1/);
+    assert.match(html, /Awaiting enrollment: 2/);
+    assert.equal((html.match(/View records/g) || []).length, 1);
+    view.studentStatusFilter.value = 'Awaiting verification';
+    assert.deepEqual(view.filteredManagedStudents.value.map(row => row.studentId), ['2023-90012']);
+    view.studentStatusFilter.value = 'all';
+    view.classSubjectId.value = 'nav';
+    assert.doesNotMatch(await view.html(), /Waiting Cadet/);
+    view.studentSearch.value = '90011';
+    const filtered = await view.html();
+    assert.match(filtered, /Remove New Cadet from class list/);
+    assert.doesNotMatch(filtered, /View records|undefined XP|student-remove-icon/);
+    const csv = view.buildStudentManagementCsv(view.filteredManagedStudents.value);
+    assert.match(csv, /"2023-90011","New Cadet","","Awaiting signup","",""/);
+    assert.doesNotMatch(csv, /Student One|Waiting Cadet/);
+    assert.match(view.buildStudentManagementCsv([{ ...entry, name: '=Example' }]), /"'=Example"/);
+    response.rosterEntries.shift();
+    response.students.push({ ...student, id: 'new', studentId: entry.studentId, name: entry.name });
+    await view.fetchStudentManagement();
+    assert.equal(view.filteredManagedStudents.value.length, 1);
+    assert.match(await view.html(), /View records/);
   } finally { view.scope.stop(); }
 });
 

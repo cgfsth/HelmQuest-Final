@@ -1027,7 +1027,7 @@
             </div>
           </div>
           <InstructorEnrollment v-if="instructorTab === 'students'" :key="currentUser.id"
-            @subject-change="classSubjectId = $event" @enrolled="fetchStudentManagement" />
+            @subject-change="classSubjectId = $event" @enrolled="fetchStudentManagement" @imported="showImportedStudents" />
           <p v-if="awaitingVerification.length" class="student-management-note" role="status">
             Awaiting email verification: {{ awaitingVerification.map(student => student.email).join(', ') }}
           </p>
@@ -1038,32 +1038,52 @@
             </label>
             <label class="student-status-field">
               <span>Account status</span>
-              <select v-model="studentStatusFilter"><option value="all">All students</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
+              <select v-model="studentStatusFilter">
+                <option value="all">All students</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+                <option>Awaiting signup</option>
+                <option>Awaiting verification</option>
+                <option>Needs review</option>
+              </select>
             </label>
           </div>
           <div v-if="studentManagementError" class="overview-error student-management-error" role="alert"><span>{{ studentManagementError }}</span><button type="button" class="overview-action" @click="fetchStudentManagement">Try again</button></div>
           <p v-if="studentManagementLoading && !studentManagement" class="overview-empty" role="status">Loading student records...</p>
-          <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Students appear here after enrollment.</p>
+          <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Upload a class list or enroll a student to get started.</p>
           <p v-else-if="studentManagement && !filteredManagedStudents.length" class="overview-empty">No students match your search or status filter.</p>
           <div v-else-if="studentManagement" class="instructor-table-wrap student-management-table-wrap">
             <table class="instructor-table student-management-table" aria-label="Class list">
               <thead><tr><th>Student</th><th>Rank / XP</th><th>Missions passed</th><th>Quizzes taken</th><th>Status</th><th>Records</th></tr></thead>
               <tbody>
-                <tr v-for="student in filteredManagedStudents" :key="student.id">
-                  <td data-label="Student"><div class="student-account-cell"><strong>{{ student.name }}</strong><span class="student-account-id">{{ student.studentId || 'No student ID' }}</span><span>{{ student.email }}</span></div></td>
+                <tr v-for="student in filteredManagedStudents" :key="student.id || 'roster:' + student.studentId">
+                  <td data-label="Student"><div class="student-account-cell"><strong>{{ student.name }}</strong><span class="student-account-id">{{ student.studentId || 'No student ID' }}</span><span v-if="student.email">{{ student.email }}</span></div></td>
+                  <template v-if="student.rosterOnly">
+                    <td v-for="label in ['Rank / XP', 'Missions passed', 'Quizzes taken']" :key="label" :data-label="label" class="student-unavailable">—</td>
+                    <td data-label="Status"><span class="student-status-badge student-status-badge--waiting" :class="{ 'student-status-badge--pending': student.status !== 'Awaiting signup' }">{{ student.status }}</span></td>
+                    <td data-label="Records">
+                      <button v-if="student.removable" class="overview-action" type="button"
+                        :disabled="studentManagementLoading || removingEntry" :aria-label="'Remove ' + student.name + ' from class list'"
+                        @click="removeImportedStudent(student)">Remove from list</button>
+                      <span v-else class="student-unavailable">No records yet</span>
+                    </td>
+                  </template>
+                  <template v-else>
                   <td data-label="Rank / XP"><div class="student-rank-cell"><strong>{{ student.rank }}</strong><span>{{ student.xp }} XP</span></div></td>
                   <td data-label="Missions passed"><div class="student-progress-cell"><span class="mission-completion-badge">{{ student.missionsCompleted }}/{{ student.missionsTotal }}</span><span>{{ student.missionsFailed ? student.missionsFailed + ' to retry' : student.missionsTotal && student.missionsCompleted === student.missionsTotal ? 'All passed' : student.missionsCompleted ? 'In progress' : 'Not started' }}</span></div></td>
                   <td data-label="Quizzes taken"><div class="student-progress-cell"><span class="quiz-completion-badge">{{ student.quizzesCompleted }}/{{ student.quizzesTotal }}</span><span>{{ student.quizzesCompleted ? student.quizzesPassed + ' passed' : student.quizzesTotal ? 'Not started' : 'No quizzes assigned' }}</span></div></td>
                   <td data-label="Status"><span class="student-status-badge" :class="'student-status-badge--' + student.status">{{ student.status }}</span></td>
                   <td data-label="Records"><div class="instructor-row-actions"><button type="button" class="overview-action" @click="openStudentDetail(student)">View records</button><button type="button" class="instructor-icon-btn instructor-icon-btn--remove" :title="'Remove ' + student.name" :aria-label="'Remove ' + student.name" @click="confirmRemoveStudent(student)"><svg class="student-remove-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v7h2v-7h-2Zm4 0v7h2v-7h-2Z" /></svg></button></div></td>
+                  </template>
                 </tr>
               </tbody>
             </table>
           </div>
           <p v-if="studentManagement && !studentManagementLoading && !studentManagementError && managedStudents.length" class="student-management-note student-management-footnote">
-            <span v-if="filteredManagedStudents.length === managedStudents.length">Enrolled students: {{ managedStudents.length }}</span>
-            <span v-else>Matching students: {{ filteredManagedStudents.length }} · Enrolled total: {{ managedStudents.length }}</span>
-            <span> · Mission progress shows passed missions; quiz progress shows submitted quizzes.</span>
+            <span v-if="filteredManagedStudents.length !== managedStudents.length">Matching students: {{ filteredManagedStudents.length }} · </span>
+            <span>Enrolled students: {{ enrolledStudentCount }}</span>
+            <span v-if="managedStudents.length > enrolledStudentCount"> · Awaiting enrollment: {{ managedStudents.length - enrolledStudentCount }}</span>
+            <span> · Training records appear after enrollment.</span>
           </p>
         </section>
         <!-- Leaderboards Section (Instructor) -->
@@ -5268,8 +5288,15 @@ const classSubjectId = ref('');
 // Older class memberships cover the instructor's subjects until a specific one is assigned.
 const matchesClassSubject = student => !classSubjectId.value || !student.enrolledSyllabusId ||
   student.enrolledSyllabusId === classSubjectId.value;
-const managedStudents = computed(() => (studentManagement.value?.students || []).filter(student =>
+const enrolledStudents = computed(() => (studentManagement.value?.students || []).filter(student =>
   !['pending', 'rejected'].includes(student.status) && matchesClassSubject(student)));
+const enrolledStudentCount = computed(() => enrolledStudents.value.length);
+const managedStudents = computed(() => {
+  const imported = (studentManagement.value?.rosterEntries || []).filter(matchesClassSubject);
+  if (!imported.length) return enrolledStudents.value;
+  return enrolledStudents.value.concat(imported.map(row => ({ ...row, rosterOnly: true })))
+    .sort((a, b) => a.name.localeCompare(b.name));
+});
 const awaitingVerification = computed(() => (studentManagement.value?.awaitingVerification || []).filter(matchesClassSubject));
 const filteredManagedStudents = computed(() => {
   const search = studentSearch.value.trim().toLowerCase();
@@ -5277,6 +5304,25 @@ const filteredManagedStudents = computed(() => {
     (studentStatusFilter.value === 'all' || student.status === studentStatusFilter.value) &&
     (!search || [student.name, student.studentId, student.email].some(value => String(value || '').toLowerCase().includes(search))));
 });
+const removingEntry = ref(false);
+function showImportedStudents() {
+  studentSearch.value = '';
+  studentStatusFilter.value = 'all';
+  return fetchStudentManagement();
+}
+async function removeImportedStudent(row) {
+  if (!row.rosterOnly || !row.removable || removingEntry.value) return;
+  if (!window.confirm('Remove ' + row.name + ' from this class list? Their account will be kept.')) return;
+  removingEntry.value = true;
+  try {
+    await firebaseApi.removeClassEntry(row.enrolledSyllabusId, row.studentId);
+    await fetchStudentManagement();
+  } catch (error) {
+    studentManagementError.value = error.message || 'Could not remove this class list entry. Refresh and try again.';
+  } finally {
+    removingEntry.value = false;
+  }
+}
 async function fetchStudentManagement() {
   const instructorId = currentUser.value?.id;
   const request = ++studentManagementRequest;
@@ -11705,7 +11751,10 @@ async function saveStudentEditor() {
  */
 function buildStudentManagementCsv(rows) {
   const headers = ['Student ID', 'Name', 'Email', 'Status', 'Rank', 'Total XP', 'Missions Passed', 'Total Missions', 'Quizzes Taken', 'Total Quizzes', 'Average Mission Score', 'Average Quiz Score', 'Last Training Activity'];
-  const escape = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const escape = value => {
+    const text = String(value ?? '').replace(/"/g, '""');
+    return '"' + (typeof value === 'string' && /^\s*[=+@-]/.test(text) ? "'" : '') + text + '"';
+  };
   return [headers, ...rows.map(row => [row.studentId, row.name, row.email, row.status, row.rank, row.xp,
     row.missionsCompleted, row.missionsTotal, row.quizzesCompleted, row.quizzesTotal,
     row.missionScore, row.quizScore, row.latestActivity])].map(row => row.map(escape).join(',')).join('\r\n');
@@ -20663,6 +20712,9 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .student-rank-cell span { color: #38bdf8; font-size: .78rem; }
 .student-progress-cell .mission-completion-badge, .student-progress-cell .quiz-completion-badge { justify-self: start; }
 .student-management-table .student-status-badge { text-transform: capitalize; }
+.student-management-table .student-unavailable { color:#94a3b8; font-size:.78rem; }
+.student-management-table .student-status-badge--waiting { text-transform:none; line-height:1.45; letter-spacing:0; }
+.student-status-badge--waiting { color:#94d9ff; background:#153953; }
 .student-management-table .instructor-row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 .student-management-table .overview-action { white-space: nowrap; padding: 7px 10px; font-size: .74rem; }
 .student-management-table .instructor-icon-btn--remove { width: 34px; height: 32px; color: #fee2e2; border-color: #ef4444; background: #7f1d1d; }

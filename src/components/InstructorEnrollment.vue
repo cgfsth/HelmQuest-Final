@@ -8,6 +8,7 @@
         <UserPlus :size="16" /> {{ open && !bulk ? 'Close enrollment form' : 'Enroll a student' }}
       </button>
     </div>
+    <p v-if="importSummary" class="import-summary success" role="status">{{ importSummary }}</p>
     <div v-if="open && bulk" class="enrollment-form">
       <label>
         <span>Subject</span>
@@ -21,7 +22,7 @@
       </p>
       <p v-else-if="!loading && !subjects.length">Publish a subject in Syllabus Management to upload a class list.</p>
       <ClassListUpload v-else-if="subject && !loading" :key="syllabusId" :syllabus-id="syllabusId"
-        @busy="saving = $event" @imported="emit('enrolled')" />
+        @busy="saving = $event" @imported="finishImport" />
     </div>
     <div v-else-if="open" class="enrollment-form">
       <form class="lookup" role="search" aria-label="Registered student accounts" @submit.prevent="search()">
@@ -95,7 +96,8 @@ import { Search, Upload, UserPlus } from '@lucide/vue';
 import ClassListUpload from './ClassListUpload.vue';
 import { enrollStudent, listLearningSyllabi, searchEnrollmentStudents } from '../api/firebaseApi.js';
 
-const emit = defineEmits(['enrolled', 'subject-change']);
+const emit = defineEmits(['enrolled', 'subject-change', 'imported']);
+const importSummary = ref('');
 const open = ref(false);
 const bulk = ref(false);
 const loading = ref(false);
@@ -117,7 +119,7 @@ const alreadyEnrolled = computed(() => selected.value?.enrolled && syllabusId.va
   selected.value.currentSubjectId === syllabusId.value);
 let request;
 watch([open, syllabusId], () => emit('subject-change', open.value ? syllabusId.value : ''));
-watch(syllabusId, () => { message.value = ''; });
+watch(syllabusId, () => { message.value = importSummary.value = ''; });
 watch(query, resetSearch, { flush: 'sync' });
 onBeforeUnmount(() => request?.abort());
 
@@ -129,7 +131,14 @@ function resetSearch() {
   email.value = message.value = error.value = '';
 }
 
+function finishImport({ saved, enrolled, skipped }) {
+  importSummary.value = saved + ' saved to ' + subject.value.title + ' · ' + enrolled + ' newly enrolled';
+  if (!skipped.length) open.value = false;
+  emit('imported');
+}
+
 function toggle(upload) {
+  importSummary.value = '';
   open.value = !open.value || bulk.value !== upload;
   bulk.value = upload;
   if (open.value) void loadSubjects();
@@ -212,6 +221,7 @@ async function submit() {
 <style scoped>
 .enrollment-panel { container-type:inline-size; min-width:0; margin:0 0 1rem; }
 .enrollment-actions { display:flex; flex-wrap:wrap; gap:10px; }
+.import-summary { margin-top:12px; font-size:14px; overflow-wrap:anywhere; }
 .enrollment-form { display:grid; gap:14px; margin-top:12px; padding:16px; border:1px solid #27465e; border-radius:12px; background:#10283a; color:#eef7ff; font-size:14px; line-height:1.45; }
 .enrollment-form * { box-sizing:border-box; min-width:0; }
 form { display:grid; gap:12px; align-items:end; grid-template-columns:minmax(0,1fr) auto; }

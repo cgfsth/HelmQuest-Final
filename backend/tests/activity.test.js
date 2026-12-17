@@ -688,7 +688,15 @@ test('a roster matches the ID without a middle initial and activates only after 
   await upload([{ ...row, email: 'ari@example.com' }]).expect(400);
   await upload([row]).expect(200, { saved: 1, enrolled: 0, skipped: [] });
   const list = () => api.get(path).query({ syllabusId }).set('Authorization', teacher).expect(200);
+  const management = async () => (await api.get('/instructors/teacher/student-management')
+    .set('Authorization', teacher).expect(200)).body;
   expect((await list()).body.rows[0]).toMatchObject({ studentId: row.studentId, status: 'Awaiting signup' });
+  expect((await management()).rosterEntries).toContainEqual({
+    studentId: row.studentId, name: 'Ari May L. Cruz', email: '', status: 'Awaiting signup',
+    enrolledSyllabusId: syllabusId, removable: true
+  });
+  const foreign = await api.get('/instructors/other/student-management').set('Authorization', token('other', 'instructor')).expect(200);
+  expect(foreign.body.rosterEntries.some(entry => entry.studentId === row.studentId)).toBe(false);
   expect([...records.values()].some(value => value.phone === 'private')).toBe(false);
   const email = 'ari.test@dnsc.edu.ph';
   const password = 'example-only';
@@ -699,11 +707,17 @@ test('a roster matches the ID without a middle initial and activates only after 
   const login = await api.post('/students/login').send({ studentId: row.studentId, password }).expect(200);
   await studentSession(api, login.body, email).expect(403);
   expect((await list()).body.rows[0].status).toBe('Awaiting verification');
+  const waiting = (await management()).rosterEntries.find(entry => entry.studentId === row.studentId);
+  expect(waiting).toMatchObject({ status: 'Awaiting verification', email: '' });
+  expect(waiting).not.toHaveProperty('id');
   await followVerificationLink(api, body, email);
   const result = await studentSession(api, login.body, email).expect(200);
   expect(result.body.student).toMatchObject({ instructorid: 'teacher', enrolledSyllabusId: syllabusId, enrollmentPending: false });
   expect((await list()).body.rows[0]).toMatchObject({ status: 'Enrolled', email, removable: false });
   await upload([row]).expect(200, { saved: 1, enrolled: 0, skipped: [] });
+  const enrolled = await management();
+  expect(enrolled.rosterEntries.some(entry => entry.studentId === row.studentId)).toBe(false);
+  expect(enrolled.students.filter(entry => entry.studentId === row.studentId)).toHaveLength(1);
   await upload([row], 'seamanship-demo').expect(200, { saved: 0, enrolled: 0, skipped: [row.studentId] });
   await api.delete(path).set('Authorization', teacher).send({ syllabusId, studentId: row.studentId }).expect(409);
   await api.get(path).query({ syllabusId }).set('Authorization', token('other', 'instructor')).expect(404);
@@ -729,6 +743,19 @@ test('a later class list enrolls an existing verified student and protects optio
   expect(mismatch.body.message).toMatch(/DNSC email does not match/);
   await api.delete(path).set('Authorization', token('other', 'instructor')).send({ syllabusId, studentId: other.studentId }).expect(404);
   await api.delete(path).set('Authorization', teacher).send({ syllabusId, studentId: other.studentId }).expect(200);
+});
+
+test('removing a waiting entry only removes the roster row and leaves the signup intact', async () => {
+  const api = request(app);
+  const teacher = token('teacher', 'instructor');
+  const syllabusId = 'navigation-demo';
+  const row = { studentId: '2023-64273', name: 'Waiting Cadet', email: 'waiting.cadet@dnsc.edu.ph' };
+  await api.post('/students/class-list').set('Authorization', teacher).send({ syllabusId, rows: [row] }).expect(200);
+  const signup = await api.post('/students/signup').send({ ...row, password: 'sample-only' }).expect(201);
+  await api.delete('/students/class-list').set('Authorization', teacher).send({ syllabusId, studentId: row.studentId }).expect(200);
+  const result = await api.get('/instructors/teacher/student-management').set('Authorization', teacher).expect(200);
+  expect(result.body.rosterEntries.some(entry => entry.studentId === row.studentId)).toBe(false);
+  expect(records.get('students/' + signup.body.studentId)).toMatchObject({ studentId: row.studentId, status: 'pending' });
 });
 
 test('a verified student can claim a republished class at login and deletion releases the ID', async () => {
