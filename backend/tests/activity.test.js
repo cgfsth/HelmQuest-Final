@@ -1,9 +1,9 @@
-import { expect, jest, test } from '@jest/globals';
+import { afterEach, expect, jest, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import { once } from 'node:events';
 import bcrypt from 'bcrypt';
-import { issueSession } from '../services/authSession.js';
+import { issueSession, verifySession } from '../services/authSession.js';
 import { createActivityRouter } from '../routes/activityRouter.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
 import { accountLink, EmailDeliveryError, renderAccountEmail } from '../services/accountEmailDelivery.js';
@@ -38,6 +38,7 @@ jest.unstable_mockModule('../services/progression.js', () => ({
 const { default: studentRoutes } = await import('../routes/students.js');
 const { default: authRoutes } = await import('../routes/auth.js');
 const { default: adminRoutes } = await import('../routes/admin.js');
+const { default: instructorRoutes } = await import('../routes/instructors.js');
 const { requireAccountUser, requireMissionUser } = await import('../middleware/missionAccess.js');
 const app = express();
 app.use(express.json());
@@ -47,6 +48,7 @@ app.get('/materials', createMaterialsAccess({ db }), async (req, res) => {
 });
 app.use('/auth', authRoutes);
 app.use('/admin', adminRoutes);
+app.use('/instructors', instructorRoutes);
 app.use('/activity', createActivityRouter({ db, authenticate: requireMissionUser, authenticateAccount: requireAccountUser, authorizeAdmin: requireAdmin }));
 const token = (id, role) => 'Bearer ' + issueSession(id, role);
 const emailToken = mail => new URLSearchParams(new URL(mail.link).hash.slice(1)).get('token');
@@ -446,23 +448,53 @@ test('existing students verify through Firebase while retaining their approved r
     studentId: 'LEGACY-1', firebaseEmailVerifiedAt: expect.any(Date) });
 });
 
-test('instructor invitation can only create a restricted first-login credential', async () => {
+afterEach(() => jest.restoreAllMocks());
+
+function mockInstructorFirebase() {
+  const links = [];
+  const delivery = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url.includes('/accounts:signInWithCustomToken?')) {
+      expect(body).toMatchObject({ token: expect.stringMatching(/^custom-/), returnSecureToken: true });
+      return Response.json({ idToken: 'test-instructor-id-token', refreshToken: 'test-refresh-token' });
+    }
+    expect(url).toContain('/accounts:sendOobCode?');
+    expect(body).toMatchObject({ requestType: 'VERIFY_EMAIL', idToken: 'test-instructor-id-token' });
+    expect(body.continueUrl).toContain('#account=verify&role=instructor&token=');
+    links.push(body.continueUrl);
+    return Response.json({});
+  });
+  return { links, delivery, latest: () => emailToken({ link: links.at(-1) }) };
+}
+
+test('verified instructor opens the dashboard and changes a temporary password in Settings', async () => {
+  const { links, latest } = mockInstructorFirebase();
   const api = request(app);
   const response = await api.post('/admin/instructors').set('Authorization', token('admin-root', 'admin'))
     .send({ name: 'Captain Avery', email: 'Avery@dnsc.edu.ph', temporaryPassword: 'Admin-set-123' }).expect(201);
   const { id } = response.body.instructor;
-  const mail = sentMail.find(item => item.to === 'avery@dnsc.edu.ph');
+  const email = 'avery@dnsc.edu.ph';
   expect(response.body).toMatchObject({ emailSent: true, instructor: { firstLoginRequired: true } });
   expect(response.body.instructor).not.toHaveProperty('password');
-  expect(mail.temporaryPassword).toBe('Admin-set-123');
-  expect(JSON.stringify(response.body)).not.toContain(mail.temporaryPassword);
-  expect(mail.link).toContain('account=verify&role=instructor');
-  const login = { email: mail.to, password: mail.temporaryPassword };
+  expect(sentMail.some(item => item.to === email)).toBe(false);
+  expect(links).toHaveLength(1);
+  expect(JSON.stringify(response.body)).not.toMatch(/Admin-set-123|test-instructor-id-token|test-refresh-token/);
+  expect(JSON.stringify([...records.values()])).not.toContain('Admin-set-123');
+  expect(links[0]).not.toContain('Admin-set-123');
+  const login = { email, password: 'Admin-set-123' };
   const original = records.get('instructor/' + id);
-  const verify = () => api.post('/auth/confirm-instructor-email').send({ token: emailToken(mail) });
+  const verify = () => api.post('/auth/confirm-instructor-email').send({ token: latest() });
   expect(original.temporaryPasswordExpiresAt.getTime() - original.inviteSentAt).toBe(48 * 3600000);
   expect(response.body.instructor.temporaryPasswordExpiresAt).toBe(original.temporaryPasswordExpiresAt.toISOString());
   expect(original.emailVerifiedAt).toBeNull();
+  await verify().expect(400);
+  const user = await firebase.auth.getUserByEmail(email);
+  user.emailVerified = true;
+  const uid = user.uid;
+  user.uid = 'another-identity';
+  await verify().expect(400);
+  user.uid = uid;
+  await api.post('/students/confirm-email').send({ token: latest() }).expect(400);
   expect((await api.post('/auth/instructor-login').send(login).expect(403)).body.code).toBe('INSTRUCTOR_EMAIL_UNVERIFIED');
   records.set('instructor/' + id, { ...original, status: 'inactive' });
   await verify().expect(400);
@@ -472,73 +504,132 @@ test('instructor invitation can only create a restricted first-login credential'
   records.set('instructor/' + id, original);
   const confirmations = await Promise.all([verify(), verify()]);
   expect(confirmations.map(result => result.status).sort()).toEqual([200, 400]);
+  const confirmed = confirmations.find(result => result.status === 200);
+  expect(confirmed.headers['cache-control']).toBe('no-store');
+  expect(confirmed.body).toEqual({ email, message: expect.stringContaining('administrator') });
+  expect(JSON.stringify(confirmed.body)).not.toContain(login.password);
+  expect(confirmations.find(result => result.status === 400).body).not.toHaveProperty('temporaryPassword');
   const verified = records.get('instructor/' + id);
   expect(verified).toMatchObject({ firstLoginRequired: true, emailVerifiedAt: expect.any(Date) });
   const first = await api.post('/auth/instructor-login').send(login).expect(200);
-  expect(first.body).not.toHaveProperty('sessionToken');
-  await api.get('/activity/notifications/stream').set('Authorization', 'Bearer ' + first.body.firstPasswordToken).expect(401);
-  await api.post('/auth/first-password').send({ token: first.body.firstPasswordToken, newPassword: mail.temporaryPassword }).expect(400);
-  const change = { token: first.body.firstPasswordToken, newPassword: 'first-personal-pass' };
+  expect(first.body.instructor).toMatchObject({ id, firstLoginRequired: true,
+    temporaryPasswordExpiresAt: original.temporaryPasswordExpiresAt.toISOString() });
+  const session = first.body.sessionToken;
+  expect(verifySession(session).expiresAt).toBeLessThanOrEqual(original.temporaryPasswordExpiresAt.getTime());
+  const overview = credential => api.get('/instructors/' + id + '/overview').set('Authorization', 'Bearer ' + credential);
+  await overview(session).expect(200);
+  await api.get('/materials').set('Authorization', 'Bearer ' + session).expect(200);
+  const update = body => api.post('/auth/change-password').set('Authorization', 'Bearer ' + session).send(body);
+  const change = { currentPassword: login.password, newPassword: 'first-personal-pass' };
+  await update({ ...change, currentPassword: 'wrong' }).expect(400);
+  await update({ ...change, newPassword: login.password }).expect(400);
   records.set('instructor/' + id, { ...verified, emailVerifiedAt: null });
-  await api.post('/auth/first-password').send(change).expect(401);
+  await overview(session).expect(403);
+  await update(change).expect(403);
+  records.set('instructor/' + id, { ...verified, temporaryPasswordExpiresAt: new Date(0) });
+  await overview(session).expect(403);
   records.set('instructor/' + id, verified);
-  const attempts = await Promise.all([api.post('/auth/first-password').send(change), api.post('/auth/first-password').send(change)]);
-  expect(attempts.map(attempt => attempt.status).sort()).toEqual([200, 401]);
+  const attempts = await Promise.all([update(change), update(change)]);
+  expect(attempts.map(attempt => attempt.status).sort()).toEqual([200, 409]);
+  await overview(session).expect(403);
+  await overview(attempts.find(attempt => attempt.status === 200).body.sessionToken).expect(200);
   await api.post('/auth/instructor-login').send(login).expect(401);
   const signedIn = await api.post('/auth/instructor-login').send({ ...login, password: change.newPassword }).expect(200);
   expect(signedIn.body.sessionToken).toBeTruthy();
+  expect(signedIn.body.instructor.firstLoginRequired).toBeFalsy();
   expect(records.get('instructor/' + id)).toMatchObject({ firstLoginRequired: false, emailVerifiedAt: verified.emailVerifiedAt });
 });
 
 test('only administrators can issue or replace a DNSC instructor invitation', async () => {
+  const { latest, links } = mockInstructorFirebase();
   const api = request(app);
   const admin = token('admin-root', 'admin');
-  const data = { name: 'Kai', email: 'kai@dnsc.edu.ph' };
+  const data = { name: 'Kai', email: 'kai@dnsc.edu.ph', temporaryPassword: 'first-admin-choice' };
+  const existingUser = await firebase.auth.createUser({ email: data.email });
+  existingUser.emailVerified = true;
   const create = body => api.post('/admin/instructors').set('Authorization', admin).send(body);
   await api.post('/admin/instructors').set('Authorization', token('teacher', 'instructor')).send(data).expect(403);
   await create({ ...data, email: 'kai@other.test' }).expect(400);
   await create({ ...data, temporaryPassword: 'short' }).expect(400);
+  await create({ ...data, temporaryPassword: undefined }).expect(400);
   const { body } = await create(data).expect(201);
   const { id } = body.instructor;
   const key = 'instructor/' + id;
-  const resend = () => api.post('/admin/instructors/' + id + '/resend-invitation').set('Authorization', admin);
-  const latest = () => sentMail.filter(mail => mail.to === data.email).at(-1);
+  const resend = temporaryPassword => api.post('/admin/instructors/' + id + '/resend-invitation')
+    .set('Authorization', admin).send({ temporaryPassword });
+  const password = 'second-admin-choice';
   const first = latest();
-  expect(first.temporaryPassword).toHaveLength(24);
-  await resend().expect(409);
+  expect(records.get(key).emailVerifiedAt).toBeNull();
+  await resend(password).expect(409);
   records.set(key, { ...records.get(key), inviteSentAt: Date.now() - 61000 });
-  await resend().expect(200);
+  await resend().expect(400);
+  await resend(data.temporaryPassword).expect(400);
+  await resend(password).expect(200);
   const second = latest();
-  const verify = mail => api.post('/auth/confirm-instructor-email').send({ token: emailToken(mail) });
-  const login = mail => api.post('/auth/instructor-login').send({ email: data.email, password: mail.temporaryPassword });
+  const verify = token => api.post('/auth/confirm-instructor-email').send({ token });
+  const login = password => api.post('/auth/instructor-login').send({ email: data.email, password });
   await verify(first).expect(400);
-  await login(first).expect(401);
-  await verify(second).expect(200);
-  const setup = await login(second).expect(200);
+  expect((await verify(second).expect(200)).body).not.toHaveProperty('temporaryPassword');
+  await login(data.temporaryPassword).expect(401);
+  const setup = await login(password).expect(200);
   records.set(key, { ...records.get(key), inviteSentAt: Date.now() - 172800000, temporaryPasswordExpiresAt: new Date(0) });
   await api.post('/auth/forgot-password').send({ email: data.email, role: 'instructor' }).expect(202);
   expect(latest()).toBe(second);
-  await resend().expect(200);
-  await api.post('/auth/first-password').send({ token: setup.body.firstPasswordToken, newPassword: 'replacement-test' }).expect(401);
-  await login(second).expect(401);
-  expect((await login(latest()).expect(200)).body.firstPasswordToken).toBeTruthy();
+  await resend('third-admin-choice').expect(200);
+  await api.post('/auth/change-password').set('Authorization', 'Bearer ' + setup.body.sessionToken)
+    .send({ currentPassword: password, newPassword: 'replacement-test' }).expect(403);
+  await login(password).expect(401);
+  expect(links).toHaveLength(3);
+  expect(records.get(key).emailVerifiedAt).toBeNull();
+  const renewed = await verify(latest()).expect(200);
+  expect(renewed.body).not.toHaveProperty('temporaryPassword');
+  expect((await login('third-admin-choice').expect(200)).body.sessionToken).toBeTruthy();
+  await api.get('/instructors/' + id + '/overview').set('Authorization', 'Bearer ' + setup.body.sessionToken).expect(403);
 });
 
 test('a failed invitation leaves a retryable account without usable credentials or verification proof', async () => {
   const api = request(app);
   const admin = token('admin-root', 'admin');
   const email = 'retry@dnsc.edu.ph';
-  sendMail.mockRejectedValueOnce(new EmailDeliveryError('Delivery unavailable'));
+  const { latest, delivery } = mockInstructorFirebase();
+  delivery.mockResolvedValueOnce(Response.json({ idToken: 'test-instructor-id-token' }))
+    .mockResolvedValueOnce(Response.json({ error: { message: 'UNAUTHORIZED_DOMAIN : provider details' } }, { status: 400 }));
   const { body } = await api.post('/admin/instructors').set('Authorization', admin)
     .send({ name: 'Retry', email, temporaryPassword: 'retry-me-please' }).expect(201);
   expect(body.emailSent).toBe(false);
+  expect(body.message).toContain('authorized domains');
+  expect(body.message).not.toContain('provider details');
   const { id } = body.instructor;
   expect(records.get('instructor/' + id)).toMatchObject({ firstLoginRequired: true, password: null, temporaryPasswordExpiresAt: null });
   expect([...records.entries()].some(([key, value]) => key.startsWith('accountEmailActions/') && value.email === email)).toBe(false);
-  await api.post('/admin/instructors/' + id + '/resend-invitation').set('Authorization', admin).expect(200);
-  const mail = sentMail.find(message => message.to === email);
-  expect(mail.temporaryPassword).not.toBe('retry-me-please');
-  await api.post('/auth/confirm-instructor-email').send({ token: emailToken(mail) }).expect(200);
+  await api.post('/admin/instructors/' + id + '/resend-invitation').set('Authorization', admin)
+    .send({ temporaryPassword: 'admin-retry' }).expect(200);
+  (await firebase.auth.getUserByEmail(email)).emailVerified = true;
+  const confirmed = await api.post('/auth/confirm-instructor-email').send({ token: latest() }).expect(200);
+  expect(confirmed.body).not.toHaveProperty('temporaryPassword');
+});
+
+test('a previously unsent invitation uses the approved production Firebase URL without any mail provider', async () => {
+  const api = request(app);
+  const admin = token('admin-root', 'admin');
+  const email = 'existing-invitation@dnsc.edu.ph';
+  const { links, delivery } = mockInstructorFirebase();
+  records.set('instructor/existing-invitation', {
+    email, name: 'Existing', role: 'instructor', status: 'active', firstLoginRequired: true,
+    emailVerifiedAt: null, password: null, temporaryPasswordExpiresAt: null
+  });
+  jest.replaceProperty(process, 'env', { NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://helmquest-ui.onrender.com' });
+  const resend = () => api.post('/admin/instructors/existing-invitation/resend-invitation')
+    .set('Authorization', admin).set('Origin', 'https://untrusted.example').send({ temporaryPassword: 'admin-renewal' });
+  delivery.mockResolvedValueOnce(Response.json({ error: { message: 'TOO_MANY_ATTEMPTS_TRY_LATER' } }, { status: 400 }));
+  expect((await resend().expect(429)).body.message).toContain('Firebase');
+  await resend().expect(200);
+  expect(links).toHaveLength(1);
+  expect(new URL(links[0]).origin).toBe('https://helmquest-ui.onrender.com');
+  expect(sentMail.some(item => item.to === email)).toBe(false);
+  expect(records.get('instructor/existing-invitation')).toMatchObject({
+    emailVerifiedAt: null, firstLoginRequired: true, temporaryPasswordExpiresAt: expect.any(Date)
+  });
 });
 
 test.each(['student', 'instructor'])('%s recovery link expires and can only reset the registered account once', async role => {

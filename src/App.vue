@@ -852,7 +852,8 @@
           :send-on-open="studentFirebaseSession.sendOnOpen" :send-email="sendStudentVerification"
           :check-verification="checkStudentVerification" @back="switchAuthMode('signin')" />
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
-          :token="accountEmailToken" :initial-email="authForm.email" @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
+          :token="accountEmailToken" :initial-email="authForm.email" @back="switchAuthMode('signin')" @request-new="switchAuthMode"
+          @instructor-verified="authForm.email = $event" />
 
         <div v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode" class="auth-mode-switch">
           <span>New to HelmQuest?</span>
@@ -966,9 +967,19 @@
           </button>
         </header>
 
+        <aside v-if="instructorPasswordDue && instructorTab !== 'settings'" class="instructor-password-reminder" role="alert">
+          <ShieldAlert :size="24" aria-hidden="true" />
+          <div>
+            <strong>Change your temporary password</strong>
+            <p>Update your password in Settings before it expires on {{ instructorPasswordDue }}.</p>
+          </div>
+          <button type="button" @click="selectInstructorTab('settings')">Change password</button>
+        </aside>
+
         <LearningMaterials v-if="instructorTab === 'materials'" :key="currentUser.id" :current-user="currentUser" role="instructor" :prepare-access="prepareLearningMaterialsAccess" :mission-quiz-label="getQuizButtonText" :mission-quizzes-loading="missionQuizzesLoading" @create-mission="openCourseMissionCreator" @edit-mission="openCourseMissionEditor" @edit-mission-quiz="({ missionId, title }) => startCreatingQuiz(missionId, title)" />
 
-        <StudentSettings v-if="instructorTab === 'settings'" :key="currentUser.id" :current-user="currentUser" account-role="instructor" />
+        <StudentSettings v-if="instructorTab === 'settings'" :key="currentUser.id" :current-user="currentUser" account-role="instructor"
+          @password-updated="finishInstructorSetup" />
 
         <section v-show="instructorTab === 'overview'" class="instructor-overview" aria-label="Class overview">
           <InstructorAnalytics v-if="instructorTab === 'overview'" :overview="instructorOverview"
@@ -3064,6 +3075,7 @@
     <NotificationInbox
       v-if="isAuthenticated && currentUser && !isStudentPending && (userRole === 'student' || userRole === 'instructor')"
       v-show="activeScreen === 'dashboard' || activeScreen === 'simulation'"
+      :password-due="instructorPasswordDue" @change-password="selectInstructorTab('settings')"
       :compact="activeScreen === 'simulation'"
       :key="`${userRole}:${currentUser.id}`"
     />
@@ -3304,7 +3316,7 @@
 
 <script setup>
 import { ref, shallowRef, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
-import { BookOpen, LibraryBig, Settings } from '@lucide/vue';
+import { BookOpen, LibraryBig, Settings, ShieldAlert } from '@lucide/vue';
 const LearningMaterials = defineAsyncComponent(() => import('./components/materials/LearningMaterials.vue'));
 const StudentSettings = defineAsyncComponent(() => import('./components/StudentSettings.vue'));
 import { useSimulationPreferences } from './composables/useSimulationPreferences.js';
@@ -4755,6 +4767,30 @@ const { leaderboardTab, leaderboardError, leaderboardMessage, myClassLeaderboard
 
 // Instructor console active tab (sidebar navigation)
 const instructorTab = ref('overview');
+const instructorPasswordDue = computed(() => {
+  if (userRole.value !== 'instructor' || !currentUser.value?.firstLoginRequired) return '';
+  return new Date(currentUser.value.temporaryPasswordExpiresAt).toLocaleString('en-PH', {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Manila', timeZoneName: 'short'
+  });
+});
+
+function finishInstructorSetup() {
+  if (!currentUser.value?.firstLoginRequired) return;
+  currentUser.value.firstLoginRequired = false;
+  currentUser.value.temporaryPasswordExpiresAt = null;
+}
+
+watch(() => currentUser.value?.temporaryPasswordExpiresAt, (expiry, previous, onCleanup) => {
+  if (!expiry || !currentUser.value?.firstLoginRequired) return;
+  const timer = setTimeout(() => {
+    if (currentUser.value?.temporaryPasswordExpiresAt !== expiry) return;
+    signOut();
+    instructorLoginMode.value = true;
+    goToScreen('auth');
+    authError.value = 'Your temporary password expired. Ask your administrator for a new invitation.';
+  }, Math.max(0, Date.parse(expiry) - Date.now()));
+  onCleanup(() => clearTimeout(timer));
+});
 
 // Controls Guide State
 const controlsGuideVisible = ref(false);
@@ -5198,7 +5234,7 @@ const authMode = ref('signin');
 const accountEmailToken = ref('');
 const accountEmailTitles = {
   forgot: 'Forgot Password', 'student-verification': 'Verify Your Email', verify: 'Confirm Your Email',
-  reset: 'Reset Password', 'first-password': 'Set Your Instructor Password'
+  reset: 'Reset Password'
 };
 const signupForm = ref({ studentId: '', name: '', email: '', password: '' });
 const studentFirebaseSession = shallowRef(null);
@@ -12863,7 +12899,7 @@ function switchAuthMode(mode) {
     clearStudentFirebaseSession();
   }
   authMode.value = mode;
-  if (!['verify', 'reset', 'first-password'].includes(mode)) accountEmailToken.value = '';
+  if (!['verify', 'reset'].includes(mode)) accountEmailToken.value = '';
   authError.value = '';
 }
 
@@ -13018,14 +13054,8 @@ async function mockAuthenticate(event) {
         (instructorLoginMode.value || email.endsWith('@helmquest.edu.ph'))) {
       try {
         const response = await window.firebaseApi.loginInstructor(email, password);
-        if (response.firstPasswordToken) {
-          authForm.value.password = '';
-          showPassword.value = false;
-          instructorLoginMode.value = true;
-          accountEmailToken.value = response.firstPasswordToken;
-          switchAuthMode('first-password');
-          return;
-        }
+        authForm.value.password = '';
+        showPassword.value = false;
         const instructorData = response.instructor;
         if (instructorData.status === 'inactive') {
           authError.value = 'Account disabled. Contact system admin.';
@@ -13038,6 +13068,8 @@ async function mockAuthenticate(event) {
           email: instructorData.email,
           role: 'instructor',
           status: instructorData.status,
+          firstLoginRequired: instructorData.firstLoginRequired,
+          temporaryPasswordExpiresAt: instructorData.temporaryPasswordExpiresAt,
           instructorid: instructorData.id,
         });
       } catch (error) {
@@ -13145,6 +13177,8 @@ async function proceedWithAuthentication(user) {
       instructorid: user.instructorid || user.instructorId,
       enrolledSyllabusId: user.enrolledSyllabusId,
       enrollmentPending: user.enrollmentPending,
+      firstLoginRequired: user.firstLoginRequired,
+      temporaryPasswordExpiresAt: user.temporaryPasswordExpiresAt,
       status: user.status,
       xp: user.xp,
       total_xp: user.total_xp,
@@ -13165,6 +13199,7 @@ async function proceedWithAuthentication(user) {
     // Reset login mode flags
     adminLoginMode.value = false;
 
+    if (user.role === 'instructor') instructorTab.value = 'overview';
     // Each student begins on their own overview, including an unfinished simulation guide.
     if (user.role === 'student') {
       hubTab.value = 'overview';
@@ -20483,6 +20518,25 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   max-width: 1600px;
   display: grid;
   gap: 24px;
+}
+
+.instructor-password-reminder {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+  padding: 16px 20px; border-radius: 14px; color: #ffda95;
+  background: #2c261d; border: 1px solid #775b2f;
+}
+.instructor-password-reminder div { flex: 1 1 270px; }
+.instructor-password-reminder strong { font-size: .95rem; }
+.instructor-password-reminder p { margin: 4px 0 0; color: #e4d6bc; font-size: .84rem; line-height: 1.5; }
+.instructor-password-reminder button {
+  padding: 10px 16px; border: 1px solid #ffdb93; border-radius: 9px; cursor: pointer;
+  background: #ffce78; color: #292012; font: inherit; font-size: .84rem; font-weight: 700;
+}
+.instructor-password-reminder button:hover { background: #ffe0a4; }
+@media (max-width: 600px) {
+  .instructor-password-reminder { align-items: flex-start; padding: 14px; gap: 10px; }
+  .instructor-password-reminder div { flex-basis: calc(100% - 36px); }
+  .instructor-password-reminder button { width: 100%; }
 }
 
 .instructor-console-header {

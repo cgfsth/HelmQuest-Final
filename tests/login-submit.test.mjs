@@ -61,6 +61,7 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
     authSubmitting: ref(false), authError: ref(''),
     authForm: ref({ email: role === 'admin' ? 'admin@helmquest.local' : `${role}@dnsc.edu.ph`, password: 'password' }),
     adminLoginMode: ref(role === 'admin'), instructorLoginMode: ref(role === 'instructor'),
+    showPassword: ref(true), accountEmailToken: ref(''), authMode: ref('signin'),
     authenticateUser, studentTotalXp, FormData,
     console: { error() {} },
     proceedWithAuthentication: async user => { users.push(user); await proceed?.(user); },
@@ -82,6 +83,7 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
   };
   dependencies.window = { firebaseApi: dependencies.firebaseApi };
   const handlers = new Function(...Object.keys(dependencies), `
+    ${actualFunction('switchAuthMode')}
     ${actualFunction('submitLoginOnEnter')}
     ${actualFunction('mockAuthenticate')}
     ${actualFunction('tryStudentAuthenticationFallback')}
@@ -89,6 +91,21 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
   `)(...Object.values(dependencies));
   return { ...dependencies, ...handlers, calls, users };
 }
+
+test('temporary instructor login opens Overview with the reminder and clears the sign-in password', async () => {
+  const dashboard = handoff();
+  const expiry = new Date(Date.now() + 60000).toISOString();
+  const view = login({ role: 'instructor', proceed: dashboard.proceed, api: async () => ({
+    instructor: { id: 'temp', status: 'active', firstLoginRequired: true, temporaryPasswordExpiresAt: expiry }
+  }) });
+  await view.mockAuthenticate();
+  assert.deepEqual(dashboard.screens, ['dashboard']);
+  assert.equal(dashboard.instructorTab.value, 'overview');
+  assert.equal(dashboard.currentUser.value.firstLoginRequired, true);
+  assert.equal(dashboard.currentUser.value.temporaryPasswordExpiresAt, expiry);
+  assert.equal(view.authForm.value.password, '');
+  assert.equal(view.showPassword.value, false);
+});
 
 test('an existing student can still start verification with the Gmail address on their record', async () => {
   const view = login();
@@ -346,7 +363,7 @@ test('the verification screen remembers the 60-second resend delay across mounts
 function handoff({ loadMissions = async () => {}, loadStudent = async () => {} } = {}) {
   const screens = [], calls = [];
   const dependencies = {
-    showCinematicLoading: ref(false), loadingHint: ref(''), isAuthenticated: ref(false),
+    showCinematicLoading: ref(false), loadingHint: ref(''), isAuthenticated: ref(false), instructorTab: ref('settings'),
     userRole: ref(null), currentUser: ref(null), progressData: ref({}), adminLoginMode: ref(false), hubTab: ref('missions'),
     loadProgress: () => ({}), applySavedLevelCreator() {}, loadMissionDatesFromFirestore: loadMissions,
     applyStoredStudentProgress: async options => { calls.push('student-progress'); await loadStudent(options); },

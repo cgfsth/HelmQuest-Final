@@ -53,8 +53,7 @@ const emailPaths = {
   verify: '/students/confirm-email',
   'verify-instructor': '/auth/confirm-instructor-email',
   forgot: '/auth/forgot-password',
-  reset: '/auth/reset-password',
-  'first-password': '/auth/first-password'
+  reset: '/auth/reset-password'
 };
 
 export function submitAccountEmailAction(action, data, signal) {
@@ -104,10 +103,14 @@ export async function streamNotifications(signal, onUpdate) {
   }
 }
 
-export function changePassword(currentPassword, newPassword, options = {}) {
-  return apiFetch('/auth/change-password', {
+export async function changePassword(currentPassword, newPassword, options = {}) {
+  const epoch = sessionEpoch;
+  const result = await apiFetch('/auth/change-password', {
     method: 'POST', body: JSON.stringify({ currentPassword, newPassword }), timeoutMs: 20000, ...options,
   });
+  if (epoch !== sessionEpoch || options.signal?.aborted) throw new DOMException('Session changed.', 'AbortError');
+  if (result.sessionToken) sessionToken = result.sessionToken;
+  return { message: result.message };
 }
 
 export function claimSimulationTour(alreadySeen = false, options = {}) {

@@ -31,7 +31,7 @@ function query(name, filters = []) {
 }
 
 const db = { collection: name => query(name) };
-jest.unstable_mockModule('../config/firebase-admin.js', () => ({ db }));
+jest.unstable_mockModule('../config/firebase-admin.js', () => ({ db, auth: {} }));
 jest.unstable_mockModule('../middleware/requireAdmin.js', () => ({
   requireAdmin: (req, res, next) => { req.adminUser = { id: 'admin-test', role: 'admin' }; next(); }
 }));

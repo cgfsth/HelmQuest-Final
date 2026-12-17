@@ -6,6 +6,14 @@ export const normalizeAccountEmail = value => typeof value === 'string' ? value.
 export const validAccountEmail = value => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 export const validAccountPassword = value => typeof value === 'string' && value.length >= 8 && Buffer.byteLength(value) <= 72;
 export const allowedAccountLogin = profile => profile.emailVerifiedAt !== null && profile.firstLoginRequired !== true;
+// Temporary sessions belong to one verified invitation. Renewing it or
+// setting a personal password immediately invalidates the previous session.
+export function allowedAccountSession(profile, session, now = Date.now()) {
+  if (!session.temporaryPasswordVersion) return allowedAccountLogin(profile);
+  return session.role === 'instructor' && profile.firstLoginRequired === true && !!profile.emailVerifiedAt &&
+    !!profile.password && passwordFingerprint(profile.password) === session.temporaryPasswordVersion &&
+    accountTime(profile.temporaryPasswordExpiresAt) > now && session.expiresAt > now;
+}
 export function accountTime(value) {
   const time = value?.toMillis?.() ?? (value instanceof Date ? value.getTime() : Number(value || 0));
   return Number.isFinite(time) ? time : 0;

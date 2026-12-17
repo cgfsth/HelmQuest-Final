@@ -8,12 +8,15 @@
         <p class="ss-note">{{ isInstructor ? 'Contact your administrator to correct your name or email.' : 'Contact your instructor to correct your name, email, or student ID.' }}</p>
       </section>
       <section class="ss-card" aria-labelledby="ss-password-heading">
-        <div class="ss-card-heading"><ShieldCheck :size="21" aria-hidden="true" /><div><h2 id="ss-password-heading">Change password</h2><p>Keep your HelmQuest account secure.</p></div></div>
+        <div class="ss-card-heading"><ShieldCheck :size="21" aria-hidden="true" /><div><h2 id="ss-password-heading">Change password</h2>
+          <p v-if="temporary">Enter the temporary password your administrator gave you, then choose your own password.</p>
+          <p v-else>Keep your HelmQuest account secure.</p>
+        </div></div>
         <p v-if="demoAccount" class="ss-message">This is a shared demo account. Password changes are available for registered accounts.</p>
         <form v-else class="ss-password-form" :aria-busy="saving" @submit.prevent="submitPassword">
           <input class="ss-visually-hidden" name="username" autocomplete="username" :value="currentUser.email" readonly tabindex="-1" aria-hidden="true" />
           <fieldset :disabled="saving">
-            <label for="ss-current-password">Current password<input id="ss-current-password" v-model="currentPassword" name="currentPassword" :type="showPasswords ? 'text' : 'password'" autocomplete="current-password" required /></label>
+            <label for="ss-current-password">{{ temporary ? 'Temporary password' : 'Current password' }}<input id="ss-current-password" v-model="currentPassword" name="currentPassword" :type="showPasswords ? 'text' : 'password'" autocomplete="current-password" required /></label>
             <label for="ss-new-password">New password<input id="ss-new-password" v-model="newPassword" name="newPassword" :type="showPasswords ? 'text' : 'password'" autocomplete="new-password" minlength="8" required aria-describedby="ss-password-help" /></label>
             <label for="ss-confirm-password">Confirm new password<input id="ss-confirm-password" v-model="confirmation" name="confirmation" :type="showPasswords ? 'text' : 'password'" autocomplete="new-password" minlength="8" required /></label>
             <p id="ss-password-help" class="ss-note">Use at least 8 characters. Avoid reusing a password from another account.</p>
@@ -46,8 +49,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Check, Eye, EyeOff, LockKeyhole, RotateCcw, ShieldCheck, SlidersHorizontal, UserRound } from '@lucide/vue';
 import { changePassword } from '../api/firebaseApi.js';
 const props = defineProps({ currentUser: { type: Object, required: true }, accountRole: { type: String, default: 'student' }, studentId: String, rank: String, preferences: { type: Object, default: () => ({}) }, storageNotice: String });
-const emit = defineEmits(['update:preferences', 'reset-preferences']);
+const emit = defineEmits(['update:preferences', 'reset-preferences', 'password-updated']);
 const isInstructor = computed(() => props.accountRole === 'instructor');
+const temporary = computed(() => isInstructor.value && props.currentUser.firstLoginRequired === true);
 const demoAccount = computed(() => props.currentUser.email?.toLowerCase().endsWith('@helmquest.local'));
 const currentPassword = ref(''), newPassword = ref(''), confirmation = ref('');
 const showPasswords = ref(false), saving = ref(false), passwordError = ref(''), passwordSuccess = ref('');
@@ -66,6 +70,7 @@ async function submitPassword() {
     const result = await changePassword(currentPassword.value, newPassword.value, { signal: operation.signal });
     if (operation.signal.aborted || props.currentUser.id !== userId) return;
     clearPasswords(); passwordSuccess.value = result.message;
+    if (temporary.value) emit('password-updated');
   } catch (error) {
     if (!operation.signal.aborted && props.currentUser.id === userId) passwordError.value = error.message || 'Unable to update your password. Please try again.';
   } finally { if (request === operation) saving.value = false; }

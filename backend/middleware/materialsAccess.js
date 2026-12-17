@@ -1,5 +1,5 @@
 import { verifySession } from '../services/authSession.js';
-import { allowedAccountLogin } from '../services/accountSecurity.js';
+import { allowedAccountSession } from '../services/accountSecurity.js';
 import { needsSubjectEnrollment } from '../services/studentClassList.js';
 
 export function createMaterialsAccess({ db, demos = [] }) {
@@ -10,7 +10,7 @@ export function createMaterialsAccess({ db, demos = [] }) {
       const doc = await db.collection(session.role === 'student' ? 'students' : 'instructor').doc(session.id).get();
       const demo = demos.find(user => user.id === session.id && user.role === session.role);
       const profile = doc.exists ? doc.data() : demo;
-      if (!profile || !allowedAccountLogin(profile) || (profile.status && profile.status !== 'active') || (doc.exists && session.role === 'student' && profile.status !== 'active') ||
+      if (!profile || !allowedAccountSession(profile, session) || (profile.status && profile.status !== 'active') || (doc.exists && session.role === 'student' && profile.status !== 'active') ||
           (session.role === 'student' && needsSubjectEnrollment(profile)) ||
           (session.role === 'admin' && !demo && profile.role !== 'admin') ||
           (session.role !== 'admin' && profile.role && profile.role !== session.role)) {

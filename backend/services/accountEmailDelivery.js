@@ -20,15 +20,10 @@ export function accountLink(parameters, base = process.env.HELMQUEST_PUBLIC_URL 
   return url.href;
 }
 
-export function renderAccountEmail({ subject, message, button, link, temporaryPassword }) {
-  const credential = temporaryPassword
-    ? `<p style="background:#e8f4fb;padding:12px 16px;border-radius:8px">Temporary password<br><strong style="color:#123956;font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere">${escape(temporaryPassword)}</strong></p>` : '';
+export function renderAccountEmail({ subject, message, button, link }) {
   const action = link && button
     ? `<p><a href="${escape(link)}" style="display:inline-block;padding:11px 17px;background:#14668f;border-radius:8px;color:white;text-decoration:none;font-weight:bold">${escape(button)}</a></p>` : '';
-  const details = [
-    temporaryPassword && 'Temporary password: ' + temporaryPassword,
-    link && button && button + ': ' + link
-  ].filter(Boolean);
+  const details = link && button ? [button + ': ' + link] : [];
   return {
     subject,
     text: ['HelmQuest', message, ...details].join('\n\n'),
@@ -41,7 +36,6 @@ export function renderAccountEmail({ subject, message, button, link, temporaryPa
       <div style="padding:24px 20px;background:#fff;border-radius:0 0 14px 14px">
         <h1 style="margin:0 0 12px;color:#102e46;font-size:24px">${escape(subject)}</h1>
         <p>${escape(message)}</p>
-        ${credential}
         ${action}
         <p style="margin:22px 0 0;color:#526a80;font-size:13px">HelmQuest · Davao del Norte State College</p>
       </div>

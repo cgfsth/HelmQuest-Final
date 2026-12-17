@@ -1,15 +1,15 @@
 import express from 'express';
 import bcrypt from 'bcrypt';
-import { verifyFirstPasswordToken, verifySession } from '../services/authSession.js';
+import { issueSession, verifySession } from '../services/authSession.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
-import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
+import { createAccountEmailFlows, emailFailure, passwordNotice } from '../services/accountEmailFlows.js';
 import { hasConfirmedRegistration } from '../services/studentClassList.js';
-import { accountCollection, allowedAccountLogin, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail,
+import { accountCollection, allowedAccountSession, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail,
   validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 
-export function createAccountRouter({ db, now = Date.now, send }) {
+export function createAccountRouter({ db, auth, now = Date.now, send }) {
   const router = express.Router();
-  const emailFlows = createAccountEmailFlows({ db, send, now });
+  const emailFlows = createAccountEmailFlows({ db, auth, send, now });
   const emailRequestLimit = limitAccountAttempts({ limit: 40, windowMs: 15 * 60_000 });
   const passwordRequestLimit = limitAccountAttempts({ limit: 35, windowMs: 15 * 60_000 });
   const emailAcknowledgement = 'If the account is eligible, an email will arrive shortly. Check your spam folder too.';
@@ -31,10 +31,11 @@ export function createAccountRouter({ db, now = Date.now, send }) {
   router.post('/confirm-instructor-email', passwordRequestLimit, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      if (!await emailFlows.confirmInstructorEmail(req.body?.token)) {
+      const invitation = await emailFlows.confirmInstructorEmail(req.body?.token);
+      if (!invitation) {
         return res.status(400).json({ message: 'This link is invalid, expired, or already used. Check your latest invitation or contact your administrator.' });
       }
-      res.json({ message: 'Email verified. Sign in with the temporary password from your latest invitation to set your own password.' });
+      res.json({ email: invitation.email, message: 'Email verified. Sign in with the temporary password provided by your administrator.' });
     } catch (error) {
       console.error('Instructor verification failed:', error.code || error.name);
       res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
@@ -58,23 +59,6 @@ export function createAccountRouter({ db, now = Date.now, send }) {
     }
   });
 
-  router.post('/first-password', passwordRequestLimit, async (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    const session = verifyFirstPasswordToken(req.body?.token);
-    if (!session) return res.status(401).json({ message: 'This setup session expired. Sign in with your temporary password again.' });
-    if (!validAccountPassword(req.body?.newPassword)) {
-      return res.status(400).json({ message: 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.' });
-    }
-    try {
-      const result = await emailFlows.completeFirstPassword(session, req.body.newPassword);
-      if (result === 'same-password') return res.status(400).json({ message: 'Choose a password different from the temporary password.' });
-      if (result !== 'success') return res.status(401).json({ message: 'This setup session expired or was already used. Sign in again.' });
-      res.json({ message: 'Instructor account activated. Sign in with your new password.' });
-    } catch (error) {
-      console.error('Instructor activation failed:', error.code || error.name);
-      res.status(503).json({ message: 'Unable to activate your account. Please try again.' });
-    }
-  });
   const attempts = new Map();
   const windowMs = 15 * 60 * 1000;
   router.post('/simulation-tour', async (req, res) => {
@@ -131,7 +115,8 @@ export function createAccountRouter({ db, now = Date.now, send }) {
       const ref = db.collection(session.role === 'student' ? 'students' : 'instructor').doc(session.id);
       const snapshot = await ref.get();
       const profile = snapshot.exists ? snapshot.data() : null;
-      const allowed = value => value && allowedAccountLogin(value) &&
+      const temporary = !!session.temporaryPasswordVersion;
+      const allowed = value => value && allowedAccountSession(value, session, now()) &&
         (session.role === 'student'
           ? value.status === 'active' || (value.status === 'pending' && hasConfirmedRegistration(value))
           : !value.status || value.status === 'active') &&
@@ -146,12 +131,17 @@ export function createAccountRouter({ db, now = Date.now, send }) {
       const changed = await db.runTransaction(async transaction => {
         const latest = await transaction.get(ref);
         if (!latest.exists || !allowed(latest.data()) || latest.data().password !== profile.password) return false;
-        transaction.update(ref, { password, passwordChangedAt: new Date(now()) });
+        transaction.update(ref, { password, passwordChangedAt: new Date(now()),
+          ...(temporary && { firstLoginRequired: false, temporaryPasswordExpiresAt: null }) });
+        if (temporary) {
+          passwordNotice(db, transaction, { role: session.role, id: session.id, name: latest.data().name }, 'Activate instructor account');
+        }
         return true;
       });
       if (!changed) return res.status(409).json({ message: 'Your account changed while saving. Check your current password and try again.' });
       attempts.delete(key);
-      res.json({ message: 'Password updated. Use your new password the next time you sign in.' });
+      res.json({ message: 'Password updated. Use your new password the next time you sign in.',
+        ...(temporary && { sessionToken: issueSession(session.id, session.role) }) });
     } catch {
       res.status(503).json({ message: 'Your password could not be updated. Please try again.' });
     }

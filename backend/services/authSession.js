@@ -46,12 +46,7 @@ export function verifyStudentVerificationToken(token) {
   return session?.role === 'student' && session.purpose === 'firebase-email' ? session : null;
 }
 
-export function issueFirstPasswordToken(id, passwordVersion, credentialExpiry) {
-  return issueToken({ id, role: 'instructor', purpose: 'first-password', passwordVersion,
-    expiresAt: Math.min(Date.now() + 15 * 60 * 1000, credentialExpiry) });
-}
-
-export function verifyFirstPasswordToken(token) {
-  const session = verifyToken(token);
-  return session?.role === 'instructor' && session.purpose === 'first-password' ? session : null;
+export function issueTemporaryInstructorSession(id, temporaryPasswordVersion, credentialExpiry) {
+  return issueToken({ id, role: 'instructor', temporaryPasswordVersion,
+    expiresAt: Math.min(Date.now() + 12 * 60 * 60 * 1000, credentialExpiry) });
 }

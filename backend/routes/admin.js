@@ -1,7 +1,7 @@
 // Admin Routes - System Administration
 import express from 'express';
 import bcrypt from 'bcrypt';
-import { db } from '../config/firebase-admin.js';
+import { db, auth } from '../config/firebase-admin.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
 import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
@@ -16,7 +16,22 @@ import {
 } from '../services/adminPortal.js';
 
 const router = express.Router();
-const emailFlows = createAccountEmailFlows({ db });
+const emailFlows = createAccountEmailFlows({ db, auth });
+
+function invitationError(error) {
+  if (error.code === 'TEMPORARY_PASSWORD_REUSED') return { status: 400, message: 'Choose a different temporary password.' };
+  if (['INVALID_VERIFICATION_URL', 'UNAUTHORIZED_DOMAIN', 'UNAUTHORIZED_CONTINUE_URI', 'INVALID_CONTINUE_URI'].includes(error.code)) {
+    return { status: 503, message: 'Check HELMQUEST_PUBLIC_URL and Firebase Authentication authorized domains.' };
+  }
+  if (error.status === 429 || ['QUOTA_EXCEEDED', 'TOO_MANY_ATTEMPTS_TRY_LATER'].includes(error.code)) {
+    return { status: 429, message: 'Firebase has temporarily limited verification emails. Try again later.' };
+  }
+  if (error.code === 'USER_DISABLED') return { status: 409, message: 'This email is disabled in Firebase Authentication.' };
+  if (['INVALID_CUSTOM_TOKEN', 'CREDENTIAL_MISMATCH', 'INVALID_ID_TOKEN', 'auth/insufficient-permission'].includes(error.code)) {
+    return { status: 503, message: 'Check the Firebase project and backend service account permissions.' };
+  }
+  return { status: 503, message: 'Could not send verification. Check the backend invitation log and retry.' };
+}
 
 // Apply admin middleware to all routes
 router.use(requireAdmin);
@@ -56,17 +71,21 @@ router.get('/instructors', async (req, res) => {
   }
 });
 
-// An instructor invitation uses the registered mailbox, then requires a new password before access.
-router.post('/instructors', async (req, res) => {
+function requireTemporaryPassword(req, res, next) {
+  const password = req.body?.temporaryPassword;
+  if (!validAccountPassword(password) || password !== password.trim() || /[\r\n]/.test(password)) {
+    return res.status(400).json({ message: 'Set a temporary password of at least 8 characters, up to 72 UTF-8 bytes, without leading or trailing spaces.' });
+  }
+  next();
+}
+
+router.post('/instructors', requireTemporaryPassword, async (req, res) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = normalizeAccountEmail(req.body?.email);
     const temporaryPassword = req.body?.temporaryPassword;
     if (!name || !validAccountEmail(email) || !email.endsWith('@dnsc.edu.ph')) {
       return res.status(400).json({ message: 'Enter the instructor name and a valid DNSC email (@dnsc.edu.ph).' });
-    }
-    if (temporaryPassword !== undefined && (!validAccountPassword(temporaryPassword) || temporaryPassword !== temporaryPassword.trim() || /[\r\n]/.test(temporaryPassword))) {
-      return res.status(400).json({ message: 'Use at least 8 characters, up to 72 UTF-8 bytes, without leading or trailing spaces.' });
     }
     if (await findAccountByEmail(db, 'instructor', email)) return res.status(409).json({ message: 'Email already registered.' });
     const profile = {
@@ -84,14 +103,16 @@ router.post('/instructors', async (req, res) => {
     if (!ref) return res.status(409).json({ message: 'Email already registered.' });
     req.activityRecorded = true;
     let emailSent = false;
+    let failure;
     try {
       emailSent = await emailFlows.sendInstructorInvitation(ref.id, { temporaryPassword });
     } catch (error) {
       console.error('Instructor invitation email failed:', emailFailure(error));
+      failure = invitationError(error);
     }
     res.status(201).json({ emailSent,
-      message: emailSent ? 'Verification link and temporary password sent. Both expire in 48 hours.'
-        : 'Instructor created, but email delivery failed. Use Resend invitation to try again.',
+      message: emailSent ? 'Verification email sent. Share the temporary password privately with the instructor.'
+        : 'Instructor created. ' + (failure?.message || 'Check the invitation status and retry.'),
       instructor: publicInstructor({ ...(await ref.get()).data(), id: ref.id })
     });
   } catch (error) {
@@ -100,15 +121,17 @@ router.post('/instructors', async (req, res) => {
   }
 });
 
-router.post('/instructors/:id/resend-invitation', async (req, res) => {
+router.post('/instructors/:id/resend-invitation', requireTemporaryPassword, async (req, res) => {
   try {
-    if (!await emailFlows.sendInstructorInvitation(req.params.id)) {
+    const { temporaryPassword } = req.body;
+    if (!await emailFlows.sendInstructorInvitation(req.params.id, { temporaryPassword })) {
       return res.status(409).json({ message: 'This account is not awaiting an invitation, or one was just sent. Wait a minute before retrying.' });
     }
-    res.json({ message: 'A new temporary password was emailed to the instructor.' });
+    res.json({ emailSent: true, message: 'Verification email sent. Share the new temporary password privately with the instructor.' });
   } catch (error) {
     console.error('Resend instructor invitation failed:', emailFailure(error));
-    res.status(503).json({ message: 'Could not send the invitation. Check the email service and try again.' });
+    const failure = invitationError(error);
+    res.status(failure.status).json({ message: failure.message });
   }
 });
 

@@ -2,7 +2,7 @@ import { db } from '../config/firebase-admin.js';
 import { verifySession } from '../services/authSession.js';
 import { canViewMission, canManageMission } from '../../shared/missionAccess.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
-import { allowedAccountLogin } from '../services/accountSecurity.js';
+import { allowedAccountSession } from '../services/accountSecurity.js';
 import { hasConfirmedRegistration, needsSubjectEnrollment } from '../services/studentClassList.js';
 
 export async function requireAccountUser(req, res, next) {
@@ -14,7 +14,7 @@ export async function requireAccountUser(req, res, next) {
     const demo = Object.values(DEMO_USERS).find(user => user.id === session.id && user.role === session.role);
     const profile = doc.exists ? doc.data() : demo;
     const pending = session.role === 'student' && profile?.status === 'pending' && hasConfirmedRegistration(profile);
-    if (!profile || !allowedAccountLogin(profile) || (profile.status && profile.status !== 'active' && !pending) ||
+    if (!profile || !allowedAccountSession(profile, session) || (profile.status && profile.status !== 'active' && !pending) ||
         (session.role === 'admin' && !demo && profile.role !== 'admin')) {
       return res.status(403).json({ error: 'Forbidden', message: 'This account is unavailable.' });
     }

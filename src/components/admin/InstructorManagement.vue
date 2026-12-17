@@ -10,7 +10,7 @@
         <button type="button" class="button button-secondary" :disabled="loading" @click="loadInstructors">
           {{ loading ? 'Refreshing...' : 'Refresh' }}
         </button>
-        <button type="button" class="button button-primary" @click="openAddForm">Add Instructor</button>
+        <button type="button" class="button button-primary" @click="openForm('add')">Add Instructor</button>
       </div>
     </header>
 
@@ -77,11 +77,11 @@
               </td>
               <td data-label="Actions">
                 <div class="row-actions">
-                  <button type="button" class="action-button" @click="openEditForm(instructor)">Edit</button>
+                  <button type="button" class="action-button" @click="openForm('edit', instructor)">Edit</button>
                   <button v-if="instructor.firstLoginRequired && instructor.status !== 'inactive'" type="button"
-                    class="action-button" :disabled="!!invitationBusyId" @click="resendInvitation(instructor)"
-                    title="Send a new temporary password and replace the previous invitation">
-                    {{ invitationBusyId === instructor.id ? 'Sending…' : invitationLabel(instructor) }}
+                    class="action-button" @click="openForm('resend', instructor)"
+                    title="Set a new temporary password and resend the verification link">
+                    {{ invitationLabel(instructor) }}
                   </button>
                   <button
                     type="button"
@@ -121,62 +121,70 @@
     </template>
   </section>
 
-  <div v-if="showModal" class="modal-overlay" @click.self="closeModal" @keydown.esc="closeModal">
-    <section class="modal-card" role="dialog" aria-modal="true" :aria-labelledby="isEditing ? 'edit-instructor-title' : 'add-instructor-title'">
+  <div v-if="formMode" class="modal-overlay" @click.self="closeModal" @keydown.esc="closeModal">
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="instructor-form-title">
       <header class="modal-header">
         <div>
           <p class="panel-eyebrow">Instructor account</p>
-          <h3 :id="isEditing ? 'edit-instructor-title' : 'add-instructor-title'">
-            {{ isEditing ? 'Edit Instructor' : 'Add Instructor' }}
-          </h3>
+          <h3 id="instructor-form-title">{{ formTitles[formMode] }}</h3>
         </div>
         <button type="button" class="close-button" aria-label="Close" @click="closeModal">×</button>
       </header>
 
       <form class="account-form" @submit.prevent="saveInstructor">
-        <label>
+        <label v-if="formMode === 'add' || formMode === 'edit'">
           <span>Name</span>
-          <input v-model.trim="form.name" type="text" required placeholder="Full name" />
+          <input v-model.trim="form.name" type="text" :disabled="saving" required placeholder="Full name" />
         </label>
-        <label>
-          <span>{{ isEditing ? 'Email' : 'DNSC email' }}</span>
+        <label v-if="formMode === 'add' || formMode === 'edit'">
+          <span>{{ formMode === 'edit' ? 'Email' : 'DNSC email' }}</span>
           <input
             v-model.trim="form.email"
             type="email"
             maxlength="254"
             autocomplete="off"
             required
-            :disabled="isEditing"
-            :placeholder="isEditing ? 'Email cannot be changed' : 'name@dnsc.edu.ph'"
+            :disabled="saving || formMode === 'edit'"
+            placeholder="name@dnsc.edu.ph"
           />
         </label>
-        <template v-if="!isEditing">
+        <div v-else class="invitation-recipient">
+          <strong>{{ form.name }}</strong>
+          <span>{{ form.email }}</span>
+        </div>
+        <template v-if="formMode !== 'edit'">
           <div class="password-field">
             <div class="password-heading">
               <label for="instructor-temporary-password">Temporary password</label>
-              <button class="generate" type="button" :disabled="saving" @click="generatePassword">Generate password</button>
+              <button v-if="formMode !== 'sent'" class="generate" type="button" :disabled="saving" @click="generatePassword">Generate password</button>
             </div>
             <div class="password-input">
               <input id="instructor-temporary-password" v-model="temporaryPassword" :type="revealPassword ? 'text' : 'password'"
                 required minlength="8" maxlength="72" placeholder="At least 8 characters" autocomplete="new-password"
-                :disabled="saving" spellcheck="false" />
+                :disabled="saving" :readonly="formMode === 'sent'" @input="copied = false" spellcheck="false" />
               <button type="button" :aria-pressed="revealPassword" @click="revealPassword = !revealPassword">
                 {{ revealPassword ? 'Hide' : 'Show' }}
               </button>
+              <button type="button" :disabled="!temporaryPassword" @click="copyPassword">{{ copied ? 'Copied' : 'Copy' }}</button>
             </div>
           </div>
-          <div class="invitation-note">
-            <strong>Invitation valid for 48 hours</strong>
-            <p>We’ll email the verification link and temporary password. The instructor must verify their email and set a new password before opening the dashboard.</p>
+          <div v-if="formMode === 'sent'" class="invitation-note" role="status">
+            <strong>Verification email sent</strong>
+            <p>Share this password privately with the instructor. You can’t retrieve it after closing this window. It expires in 48 hours.</p>
+          </div>
+          <div v-else class="invitation-note">
+            <strong>Temporary password valid for 48 hours</strong>
+            <p>{{ formMode === 'resend' ? 'This replaces the previous password and verification link.' : 'The email contains only a verification link.' }}
+              Share the password privately. The instructor must change it at first sign-in.</p>
           </div>
         </template>
 
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
 
         <footer class="modal-actions">
-          <button type="button" class="button button-secondary" :disabled="saving" @click="closeModal">Cancel</button>
+          <button v-if="formMode !== 'sent'" type="button" class="button button-secondary" :disabled="saving" @click="closeModal">Cancel</button>
           <button type="submit" class="button button-primary" :disabled="saving">
-            {{ saving ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create & Send Invitation') }}
+            {{ saving ? 'Saving...' : submitLabels[formMode] }}
           </button>
         </footer>
       </form>
@@ -223,8 +231,10 @@ const instructors = ref([]);
 const loading = ref(false);
 const loadError = ref('');
 const searchQuery = ref('');
-const showModal = ref(false);
-const isEditing = ref(false);
+const formMode = ref('');
+const formTitles = { add: 'Add Instructor', edit: 'Edit Instructor', resend: 'Renew Invitation', sent: 'Invitation Sent' };
+const submitLabels = { add: 'Create & Send Invitation', edit: 'Save Changes', resend: 'Reset & Resend', sent: 'Done' };
+const copied = ref(false);
 const form = ref({ id: '', name: '', email: '' });
 const temporaryPassword = ref('');
 const revealPassword = ref(false);
@@ -232,7 +242,6 @@ const currentTime = ref(Date.now());
 let expiryTimer;
 const formError = ref('');
 const saving = ref(false);
-const invitationBusyId = ref('');
 const statusBusyId = ref('');
 const showDeleteConfirm = ref(false);
 const deleteTarget = ref(null);
@@ -260,7 +269,7 @@ function adminHeaders(json = false) {
 async function fetchWithTimeout(url, options = {}) {
   const controller = options.controller || new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.method === 'POST' ? 45000 : REQUEST_TIMEOUT_MS);
   try {
     const { controller: _controller, ...fetchOptions } = options;
     return await fetch(url, { ...fetchOptions, signal: controller.signal });
@@ -331,81 +340,82 @@ function invitationLabel(instructor) {
 }
 
 function generatePassword() {
+  copied.value = false;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   temporaryPassword.value = Array.from(bytes, byte => alphabet[byte & 63]).join('');
   revealPassword.value = false;
 }
 
-function openAddForm() {
-  temporaryPassword.value = '';
-  revealPassword.value = false;
-  isEditing.value = false;
-  form.value = { id: '', name: '', email: '' };
-  formError.value = '';
-  showModal.value = true;
-}
-
-function openEditForm(instructor) {
-  isEditing.value = true;
-  form.value = { id: instructor.id, name: instructor.name || '', email: instructor.email || '' };
-  formError.value = '';
-  showModal.value = true;
-}
-
-function closeModal() {
-  if (saving.value) return;
-  temporaryPassword.value = '';
-  showModal.value = false;
-  formError.value = '';
-}
-
-async function saveInstructor() {
-  saving.value = true;
-  formError.value = '';
+async function copyPassword() {
+  const password = temporaryPassword.value;
   try {
-    const editing = isEditing.value;
-    if (!editing && !form.value.email.toLowerCase().endsWith('@dnsc.edu.ph')) {
-      throw new Error('Use the instructor’s DNSC email address (@dnsc.edu.ph).');
-    }
-    if (!editing && (temporaryPassword.value !== temporaryPassword.value.trim() ||
-        new TextEncoder().encode(temporaryPassword.value).length > 72)) {
-      throw new Error('Use up to 72 UTF-8 bytes without leading or trailing spaces.');
-    }
-    const body = {
-      name: form.value.name,
-      ...(editing ? {} : { email: form.value.email, temporaryPassword: temporaryPassword.value })
-    };
-    const response = await fetchWithTimeout(
-      editing ? `${API_BASE}/instructors/${encodeURIComponent(form.value.id)}` : `${API_BASE}/instructors`,
-      { method: editing ? 'PUT' : 'POST', headers: adminHeaders(true), body: JSON.stringify(body) }
-    );
-    const data = await responseData(response, 'The instructor account could not be saved.');
-    temporaryPassword.value = '';
-    showModal.value = false;
-    showToast(data.message || (editing ? 'Instructor updated.' : 'Instructor created.'), data.emailSent === false ? 'error' : 'success');
-    await loadInstructors();
-  } catch (error) {
-    formError.value = error.message || 'The instructor account could not be saved.';
-  } finally {
-    saving.value = false;
+    await navigator.clipboard.writeText(password);
+    if (password === temporaryPassword.value) copied.value = true;
+  } catch {
+    if (password !== temporaryPassword.value) return;
+    revealPassword.value = true;
+    document.getElementById('instructor-temporary-password')?.select();
+    showToast('Copy the selected password manually.', 'error');
   }
 }
 
-async function resendInvitation(instructor) {
-  if (invitationBusyId.value) return;
-  invitationBusyId.value = instructor.id;
+function openForm(mode, instructor = {}) {
+  formMode.value = mode;
+  form.value = { id: instructor.id || '', name: instructor.name || '', email: instructor.email || '' };
+  formError.value = '';
+  temporaryPassword.value = '';
+  revealPassword.value = false;
+  copied.value = false;
+}
+
+function closeModal() {
+  if (!saving.value) openForm('');
+}
+
+async function saveInstructor() {
+  if (saving.value) return;
+  if (formMode.value === 'sent') return closeModal();
+  saving.value = true;
+  formError.value = '';
+  const editing = formMode.value === 'edit';
+  const renewing = formMode.value === 'resend';
   try {
-    const response = await fetchWithTimeout(`${API_BASE}/instructors/${encodeURIComponent(instructor.id)}/resend-invitation`, {
-      method: 'POST', headers: adminHeaders()
+    if (formMode.value === 'add' && !form.value.email.toLowerCase().endsWith('@dnsc.edu.ph')) {
+      throw new Error('Use the instructor?s DNSC email address (@dnsc.edu.ph).');
+    }
+    const password = temporaryPassword.value;
+    if (!editing && (password.length < 8 || password !== password.trim() || new TextEncoder().encode(password).length > 72)) {
+      throw new Error('Use at least 8 characters, up to 72 UTF-8 bytes, without leading or trailing spaces.');
+    }
+    const body = renewing ? { temporaryPassword: password } : {
+      name: form.value.name,
+      ...(editing ? {} : { email: form.value.email, temporaryPassword: password })
+    };
+    const base = API_BASE + '/instructors';
+    const account = base + '/' + encodeURIComponent(form.value.id);
+    const url = renewing ? account + '/resend-invitation' : editing ? account : base;
+    const response = await fetchWithTimeout(url, {
+      method: editing ? 'PUT' : 'POST', headers: adminHeaders(true), body: JSON.stringify(body)
     });
-    const data = await responseData(response, 'The invitation could not be emailed.');
-    showToast(data.message);
+    const data = await responseData(response, 'The instructor account could not be saved.');
+    if (editing) {
+      openForm('');
+      showToast(data.message || 'Instructor updated.');
+    } else if (data.emailSent === false) {
+      form.value.id = data.instructor.id;
+      formMode.value = 'resend';
+      formError.value = data.message;
+    } else {
+      revealPassword.value = false;
+      formMode.value = 'sent';
+    }
+    void loadInstructors();
   } catch (error) {
-    showToast(error.message, 'error');
+    formError.value = error.message || 'The instructor account could not be saved.';
+    if (renewing) void loadInstructors();
   } finally {
-    invitationBusyId.value = '';
-    await loadInstructors();
+    saving.value = false;
   }
 }
 
@@ -467,7 +477,7 @@ async function executeDelete() {
 function showToast(message, type = 'success') {
   clearTimeout(toastTimer);
   toast.value = { show: true, message, type };
-  toastTimer = setTimeout(() => { toast.value.show = false; }, 3200);
+  toastTimer = setTimeout(() => { toast.value.show = false; }, type === 'error' ? 9000 : 5000);
 }
 
 onMounted(() => {
@@ -561,10 +571,13 @@ onBeforeUnmount(() => {
 .account-form { display: grid; gap: 15px; margin-top: 18px; }
 .account-form > label, .password-field { min-width: 0; display: grid; gap: 6px; color: #bdd1e6; font-size: .8rem; }
 .password-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
-.password-input { position: relative; }
-.password-input input { padding-right: 62px; }
+.invitation-recipient { display: grid; gap: 4px; overflow-wrap: anywhere; font-size: .9rem; }
+.invitation-recipient span { color: #a8bdd4; font-size: .8rem; }
+.password-input { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; }
+.password-input input { min-width: 0; }
 .generate, .password-input button { color: #78d7ff; border: none; background: transparent; padding: 0; font: inherit; cursor: pointer; }
-.password-input button { position: absolute; right: 12px; inset-block: 0; }
+.password-input button { min-height: 36px; }
+.password-input button:disabled { cursor: default; opacity: .5; }
 .invitation-note { padding: 13px 15px; background: #0e2b45; border: 1px solid #245576; border-radius: 9px; font-size: .8rem; line-height: 1.5; }
 .invitation-note strong { color: #9ee3ff; }
 .invitation-note p { margin: 4px 0 0; color: #bfd1e6; }

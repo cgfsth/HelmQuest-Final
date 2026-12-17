@@ -15,8 +15,8 @@
  */
 import express from 'express';
 import bcrypt from 'bcrypt';
-import { db } from '../config/firebase-admin.js';
-import { issueFirstPasswordToken, issueSession } from '../services/authSession.js';
+import { db, auth } from '../config/firebase-admin.js';
+import { issueTemporaryInstructorSession, issueSession } from '../services/authSession.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
 import { createAccountRouter } from './accountRouter.js';
 import { logActivity } from '../services/activity.js';
@@ -24,7 +24,7 @@ import { accountTime, findAccountByEmail, limitAccountAttempts, normalizeAccount
   validAccountEmail } from '../services/accountSecurity.js';
 
 const router = express.Router();
-router.use(createAccountRouter({ db }));
+router.use(createAccountRouter({ db, auth }));
 
 router.post('/demo-login', async (req, res) => {
   const user = DEMO_USERS[String(req.body.email || '').trim().toLowerCase()];
@@ -76,15 +76,15 @@ router.post('/instructor-login', instructorLoginLimit, async (req, res) => {
       return res.status(401).json({ message: 'Invalid instructor email or password.' });
     }
     if (profile.status === 'inactive') return res.status(403).json({ message: 'Account disabled. Contact your administrator.' });
-    if (profile.firstLoginRequired === true) {
-      const expiry = accountTime(profile.temporaryPasswordExpiresAt);
+    const temporary = profile.firstLoginRequired === true;
+    const expiry = accountTime(profile.temporaryPasswordExpiresAt);
+    if (temporary) {
       if (expiry <= Date.now()) return res.status(403).json({
         code: 'TEMPORARY_PASSWORD_EXPIRED', message: 'Your temporary password expired. Ask your administrator for a new invitation.'
       });
       if (!profile.emailVerifiedAt) return res.status(403).json({
         code: 'INSTRUCTOR_EMAIL_UNVERIFIED', message: 'Verify your email using the link in your latest instructor invitation. If the link is missing, ask your administrator to resend it.'
       });
-      return res.json({ firstPasswordToken: issueFirstPasswordToken(account.id, passwordFingerprint(profile.password), expiry) });
     }
     if (profile.emailVerifiedAt === null) {
       return res.status(403).json({ message: 'Your instructor account has not been activated. Contact your administrator.' });
@@ -95,8 +95,11 @@ router.post('/instructor-login', instructorLoginLimit, async (req, res) => {
     });
     res.json({
       success: true,
-      sessionToken: issueSession(account.id, 'instructor'),
+      sessionToken: temporary
+        ? issueTemporaryInstructorSession(account.id, passwordFingerprint(profile.password), expiry)
+        : issueSession(account.id, 'instructor'),
       instructor: { id: account.id, instructorId: account.id, role: 'instructor', name: profile.name,
+        ...(temporary && { firstLoginRequired: true, temporaryPasswordExpiresAt: new Date(expiry) }),
         email: profile.email, status: profile.status || 'active', StudentCount: profile.StudentCount || 0,
         totalsessions: profile.totalsessions || 0 }
     });

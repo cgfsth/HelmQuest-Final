@@ -43,20 +43,19 @@ const props = defineProps({
   token: { type: String, default: '' },
   initialEmail: { type: String, default: '' }
 });
-defineEmits(['back', 'request-new']);
+const emit = defineEmits(['back', 'request-new', 'instructor-verified']);
 const instructions = {
   verify: props.role === 'instructor'
-    ? 'Confirm your email to accept the instructor invitation. You will need the temporary password from the same email to sign in.'
+    ? 'Confirm your email to accept your instructor invitation. Then sign in with the temporary password provided by your administrator.'
     : 'Confirm this email address only if you requested a HelmQuest student account.',
   forgot: props.role === 'instructor'
     ? 'Enter your email to reset your personal password. If you still need a temporary password, ask your administrator to resend the invitation.'
     : 'Enter the address you registered with to receive a password reset link.',
-  reset: 'Choose a new password with at least 8 characters.',
-  'first-password': 'Choose a new password to activate your instructor account. Your temporary password will stop working.'
+  reset: 'Choose a new password with at least 8 characters.'
 };
-const actions = { verify: 'Confirm email', forgot: 'Send email', reset: 'Reset password', 'first-password': 'Set password' };
+const actions = { verify: 'Confirm email', forgot: 'Send email', reset: 'Reset password' };
 const asksEmail = computed(() => props.mode === 'forgot');
-const asksPassword = computed(() => props.mode === 'reset' || props.mode === 'first-password');
+const asksPassword = computed(() => props.mode === 'reset');
 const email = ref(props.initialEmail);
 const password = ref('');
 const confirmation = ref('');
@@ -83,6 +82,9 @@ async function submit() {
       : { token: props.token, ...(asksPassword.value && { newPassword: password.value }) };
     const action = props.mode === 'verify' && props.role === 'instructor' ? 'verify-instructor' : props.mode;
     const result = await submitAccountEmailAction(action, data, controller.signal);
+    if (action === 'verify-instructor' && result.email) {
+      emit('instructor-verified', result.email);
+    }
     message.value = result.message;
     password.value = confirmation.value = '';
   } catch (failure) {
