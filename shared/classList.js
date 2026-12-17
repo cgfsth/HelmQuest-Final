@@ -1,6 +1,5 @@
 export const MAX_CLASS_SIZE = 150;
 const clean = value => typeof value === 'string' ? value.normalize('NFC').trim().replace(/\s+/g, ' ') : '';
-const nameKey = value => clean(value).toLowerCase().replace(/[.,]/g, '').replace(/\s+/g, ' ');
 
 export function validateClassList(input) {
   if (!Array.isArray(input) || !input.length || input.length > MAX_CLASS_SIZE) {
@@ -30,21 +29,8 @@ export function validateClassList(input) {
 }
 
 export function matchesClassEntry(entry, profile) {
-  if (entry.studentId !== clean(profile.studentId || profile.studentid).toUpperCase()) return false;
+  const id = clean(profile.studentId || profile.studentid).toUpperCase();
+  if (!id || entry.studentId !== id) return false;
   const email = clean(profile.email).toLowerCase();
-  if (!/^[^\s@]+@dnsc\.edu\.ph$/.test(email) || (entry.email && entry.email !== email)) return false;
-  const { firstName, surname, middleInitial } = entry;
-  const supplied = nameKey(profile.name);
-  if (nameKey(entry.name) === supplied) return true;
-  if (!firstName || !surname) {
-    const parts = entry.name.split(',');
-    return parts.length === 2 && nameKey(parts[1] + ' ' + parts[0]) === supplied;
-  }
-  const first = nameKey(firstName), last = nameKey(surname), initial = nameKey(middleInitial);
-  if (supplied === last + ' ' + first) return !initial;
-  const middle = supplied.startsWith(first + ' ') && supplied.endsWith(' ' + last)
-    ? supplied.slice(first.length + 1, -last.length - 1)
-    : supplied.startsWith(last + ' ' + first + ' ') ? supplied.slice(last.length + first.length + 2) : '';
-  return Boolean(initial && middle) && (middle === initial ||
-    (initial.length === 1 && middle.startsWith(initial) && /^[\p{L}\p{M}'-]+$/u.test(middle)));
+  return /^[^\s@]+@dnsc\.edu\.ph$/.test(email) && (!entry.email || entry.email === email);
 }

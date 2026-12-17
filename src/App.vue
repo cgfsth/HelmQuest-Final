@@ -735,7 +735,7 @@
              : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Use the ID and full name on your class list. Verify your DNSC email to enroll automatically.'
+          {{ authMode === 'signup' ? 'Use the student ID on your class list and verify your DNSC email to enroll automatically.'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -807,7 +807,7 @@
             <span>FULL NAME</span>
             <div class="input-wrapper">
               <span class="input-icon">👤</span>
-              <input class="auth-input" type="text" v-model="signupForm.name" maxlength="150" placeholder="First name, middle initial, surname" required />
+              <input class="auth-input" type="text" v-model="signupForm.name" maxlength="150" placeholder="Your full name" required />
             </div>
           </label>
           <label class="auth-field">

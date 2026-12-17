@@ -11,12 +11,14 @@ test('BSIT column labels, preamble and repeated headers are supported without im
   const rows = validateClassList(await csv('BSIT 2-D\r\n' + header + '\r\n1,Cruz,"Ari May",L.,2023-82461,,private,1234\r\n' + header));
   assert.deepEqual(rows, [{ studentId: example.studentId, surname: 'Cruz', firstName: 'Ari May',
     middleInitial: 'L.', name: 'Ari May L. Cruz', email: '' }]);
-  for (const name of ['ari may l cruz', 'Cruz, Ari  May L.', 'Ari May Lopez Cruz']) {
-    assert.ok(matchesClassEntry(rows[0], { ...example, name }));
-  }
-  for (const name of ['Ari Cruz', 'Ari May Cruz', 'Ari May T. Cruz', 'Test Student']) {
-    assert.equal(matchesClassEntry(rows[0], { ...example, name }), false);
-  }
+});
+
+test('a blank roster email matches by ID regardless of name, and a name alone cannot claim a row', () => {
+  const [entry] = validateClassList([{ studentId: example.studentId, name: 'Ari May L. Cruz' }]);
+  assert.ok(matchesClassEntry(entry, { ...example, name: 'Ari May Cruz' }));
+  assert.ok(matchesClassEntry(entry, example));
+  assert.equal(matchesClassEntry(entry, { ...example, name: entry.name, studentId: '2023-99999' }), false);
+  assert.equal(matchesClassEntry(entry, { ...example, name: entry.name, studentId: '' }), false);
 });
 
 test('an email in the list must also match the verified account', () => {

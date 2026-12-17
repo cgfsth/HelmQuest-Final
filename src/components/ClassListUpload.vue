@@ -11,7 +11,7 @@
         <input type="file" accept=".xlsx,.csv,.pdf" :disabled="busy" @change="previewFile" />
       </label>
     </div>
-    <p>Students enroll automatically when their ID and name match and they verify their DNSC email. If listed, the email must match too.</p>
+    <p>Students enroll automatically when their student ID matches and they verify their DNSC email. Include the official email to restrict enrollment to that address.</p>
     <p v-if="error" class="warning" role="alert">{{ error }}</p>
     <p v-if="message" class="success" role="status">{{ message }}</p>
     <p v-if="skipped.length" class="warning" role="alert">

@@ -46,7 +46,7 @@ export async function checkRegistration(db, transaction, profile) {
     throw new RosterError(409, 'This student ID is already registered. Sign in or ask your instructor for help.');
   }
   if (entry && !matchesClassEntry(entry, profile)) {
-    throw new RosterError(409, 'Check your student ID, full name and DNSC email against the class list. Ask your instructor to correct any errors.');
+    throw new RosterError(409, 'The DNSC email does not match the class list for this student ID. Check both or ask your instructor to update the list.');
   }
 }
 
