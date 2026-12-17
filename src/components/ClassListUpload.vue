@@ -81,9 +81,10 @@ async function save() {
   error.value = '';
   try {
     const result = await uploadClassList(props.syllabusId, preview.value);
+    const importedIds = preview.value.map(row => row.studentId).filter(id => !result.skipped.includes(id));
     discard();
     skipped.value = result.skipped;
-    emit('imported', result);
+    emit('imported', { ...result, importedIds });
   } catch (failure) {
     error.value = failure.message || 'Could not import this class list.';
   } finally { saving.value = false; }

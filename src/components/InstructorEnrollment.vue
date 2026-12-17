@@ -131,10 +131,10 @@ function resetSearch() {
   email.value = message.value = error.value = '';
 }
 
-function finishImport({ saved, enrolled, skipped }) {
+function finishImport({ saved, enrolled, skipped, importedIds }) {
   importSummary.value = saved + ' saved to ' + subject.value.title + ' · ' + enrolled + ' newly enrolled';
   if (!skipped.length) open.value = false;
-  emit('imported');
+  if (saved) emit('imported', importedIds);
 }
 
 function toggle(upload) {
@@ -257,6 +257,8 @@ small, .hint { color:#aec3d9; font-size:13px; }
   .confirmation button { grid-column:1/-1; }
 }
 @container (max-width: 32rem) {
+  .enrollment-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .enrollment-actions .enroll-button { padding:6px; font-size:13px; }
   .lookup, li, .confirmation { grid-template-columns:minmax(0,1fr); }
   li > :last-child { justify-self:stretch; }
   .enrollment-form { padding:12px; }

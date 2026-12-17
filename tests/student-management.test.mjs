@@ -31,6 +31,7 @@ function page(api) {
   const scope = Vue.effectScope();
   const bindings = scope.run(() => new Function(...Object.keys(dependencies), `${bindingsSource}\n${detailSource}\n${csvSource}
     return { studentManagement, studentManagementLoading, studentManagementError, studentSearch, studentStatusFilter,
+      studentEnrollmentFilter, showWaitingStudents, showEnrolledStudents, studentTable,
       classSubjectId, awaitingVerification, managedStudents, enrolledStudentCount, filteredManagedStudents, fetchStudentManagement,
       showImportedStudents, removeImportedStudent, removingEntry, studentDetailLoading, studentDetailError,
       openStudentDetail, loadStudentDetailData, closeStudentDetail, buildStudentManagementCsv };`)(...Object.values(dependencies)));
@@ -94,14 +95,15 @@ test('imported students appear immediately in the main table, search, subject fi
   try {
     view.studentSearch.value = 'previous search';
     view.studentStatusFilter.value = 'active';
-    await view.showImportedStudents();
+    await view.showImportedStudents(['2023-90011', '2023-90012']);
     const html = await view.html();
     assert.match(html, /class="student-count">3</);
     assert.match(html, /New Cadet/);
     assert.match(html, /Waiting Cadet/);
-    assert.match(html, /Enrolled students: 1/);
-    assert.match(html, /Awaiting enrollment: 2/);
-    assert.equal((html.match(/View records/g) || []).length, 1);
+    assert.match(html, /Enrolled \(1\)/);
+    assert.match(html, /Not enrolled \(2\)/);
+    assert.match(html, /Not enrolled: 2/);
+    assert.doesNotMatch(html, /View records|Student One|Missions passed/);
     view.studentStatusFilter.value = 'Awaiting verification';
     assert.deepEqual(view.filteredManagedStudents.value.map(row => row.studentId), ['2023-90012']);
     view.studentStatusFilter.value = 'all';
@@ -118,8 +120,50 @@ test('imported students appear immediately in the main table, search, subject fi
     response.rosterEntries.shift();
     response.students.push({ ...student, id: 'new', studentId: entry.studentId, name: entry.name });
     await view.fetchStudentManagement();
+    assert.equal(view.filteredManagedStudents.value.length, 0);
+    view.studentEnrollmentFilter.value = 'enrolled';
     assert.equal(view.filteredManagedStudents.value.length, 1);
     assert.match(await view.html(), /View records/);
+  } finally { view.scope.stop(); }
+});
+
+test('enrollment groups stay separate and scroll back to the top when changing filters', async () => {
+  const entry = { name: 'Waiting', studentId: '2023-90011', email: '', status: 'Awaiting signup', removable: true };
+  const view = page({ getInstructorStudentManagement: async () => ({ ...data, rosterEntries: [entry] }) });
+  try {
+    await view.fetchStudentManagement();
+    assert.equal(view.studentEnrollmentFilter.value, 'enrolled');
+    assert.equal(view.filteredManagedStudents.value.length, 2);
+    assert.doesNotMatch(await view.html(), /Waiting|Awaiting signup/);
+    view.studentStatusFilter.value = 'active';
+    const scrolls = [];
+    view.studentTable.value = { scrollTo: pos => scrolls.push(pos) };
+    view.studentEnrollmentFilter.value = 'waiting';
+    await Vue.nextTick();
+    assert.deepEqual(scrolls.at(-1), { top: 0, left: 0 });
+    assert.equal(view.studentStatusFilter.value, 'all');
+    const html = await view.html();
+    assert.match(html, /role="region" tabindex="0" aria-label="Students not enrolled"/);
+    assert.match(html, /Waiting/);
+    assert.doesNotMatch(html, /Inactive Student|Student One|Rank \/ XP/);
+    const csv = view.buildStudentManagementCsv(view.filteredManagedStudents.value);
+    assert.match(csv, /Waiting/);
+    assert.doesNotMatch(csv, /Student One|Inactive Student/);
+    await view.fetchStudentManagement();
+    assert.equal(view.studentEnrollmentFilter.value, 'waiting');
+    await view.showEnrolledStudents();
+    assert.equal(view.studentEnrollmentFilter.value, 'enrolled');
+  } finally { view.scope.stop(); }
+});
+
+test('a class with only uploaded students opens on Not enrolled', async () => {
+  const view = page({ getInstructorStudentManagement: async () => ({ students: [], rosterEntries: [
+    { studentId: '2023-90012', name: 'Test Cadet', status: 'Awaiting signup' }
+  ] }) });
+  try {
+    await view.fetchStudentManagement();
+    assert.equal(view.studentEnrollmentFilter.value, 'waiting');
+    assert.match(await view.html(), /Test Cadet/);
   } finally { view.scope.stop(); }
 });
 

@@ -934,7 +934,7 @@
         </aside>
 
         <!-- Main content -->
-        <div class="missions-main">
+        <div class="missions-main" :class="{ 'students-main': instructorTab === 'students' }">
         <header class="instructor-console-header">
           <div class="instructor-console-intro">
             <h1 class="instructor-brand-tab">
@@ -1019,7 +1019,7 @@
           <div class="instructor-panel-header">
             <div>
               <h2 class="instructor-panel-title">Class list <span v-if="studentManagement" class="student-count">{{ managedStudents.length }}</span></h2>
-              <p class="student-management-note">{{ classSubjectId ? 'Showing students for the selected subject.' : 'Showing students across all your subjects.' }}</p>
+              <p v-if="classSubjectId" class="student-management-note">Showing the selected subject.</p>
             </div>
             <div class="instructor-panel-actions">
               <button type="button" class="overview-action" @click="fetchStudentManagement" :disabled="studentManagementLoading">{{ studentManagementLoading ? 'Refreshing...' : 'Refresh' }}</button>
@@ -1027,7 +1027,7 @@
             </div>
           </div>
           <InstructorEnrollment v-if="instructorTab === 'students'" :key="currentUser.id"
-            @subject-change="classSubjectId = $event" @enrolled="fetchStudentManagement" @imported="showImportedStudents" />
+            @subject-change="classSubjectId = $event" @enrolled="showEnrolledStudents" @imported="showImportedStudents" />
           <p v-if="awaitingVerification.length" class="student-management-note" role="status">
             Awaiting email verification: {{ awaitingVerification.map(student => student.email).join(', ') }}
           </p>
@@ -1036,32 +1036,51 @@
               <span>Search students</span>
               <input v-model="studentSearch" type="search" placeholder="Name, student ID or email" />
             </label>
+            <label class="student-enrollment-field">
+              <span>Enrollment</span>
+              <select v-model="studentEnrollmentFilter">
+                <option value="enrolled">Enrolled ({{ enrolledStudentCount }})</option>
+                <option value="waiting">Not enrolled ({{ managedStudents.length - enrolledStudentCount }})</option>
+              </select>
+            </label>
             <label class="student-status-field">
               <span>Account status</span>
               <select v-model="studentStatusFilter">
-                <option value="all">All students</option>
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-                <option>Awaiting signup</option>
-                <option>Awaiting verification</option>
-                <option>Needs review</option>
+                <option value="all">All statuses</option>
+                <template v-if="showWaitingStudents">
+                  <option>Awaiting signup</option>
+                  <option>Awaiting verification</option>
+                  <option>Needs review</option>
+                </template>
+                <template v-else>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </template>
               </select>
             </label>
           </div>
           <div v-if="studentManagementError" class="overview-error student-management-error" role="alert"><span>{{ studentManagementError }}</span><button type="button" class="overview-action" @click="fetchStudentManagement">Try again</button></div>
           <p v-if="studentManagementLoading && !studentManagement" class="overview-empty" role="status">Loading student records...</p>
           <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Upload a class list or enroll a student to get started.</p>
-          <p v-else-if="studentManagement && !filteredManagedStudents.length" class="overview-empty">No students match your search or status filter.</p>
-          <div v-else-if="studentManagement" class="instructor-table-wrap student-management-table-wrap">
-            <table class="instructor-table student-management-table" aria-label="Class list">
-              <thead><tr><th>Student</th><th>Rank / XP</th><th>Missions passed</th><th>Quizzes taken</th><th>Status</th><th>Records</th></tr></thead>
+          <p v-else-if="studentManagement && !filteredManagedStudents.length" class="overview-empty" role="status">
+            {{ studentSearch.trim() || studentStatusFilter !== 'all' ? 'No students match your search or status filter.' :
+              showWaitingStudents ? 'No students are waiting for enrollment.' : 'No enrolled students yet. Select Not enrolled to view your imported class list.' }}
+          </p>
+          <div v-else-if="studentManagement" ref="studentTable" class="instructor-table-wrap student-management-table-wrap"
+            role="region" tabindex="0" :aria-label="showWaitingStudents ? 'Students not enrolled' : 'Enrolled students'">
+            <table class="instructor-table student-management-table" :class="{ 'waiting-list': showWaitingStudents }" aria-label="Class list">
+              <thead>
+                <tr v-if="showWaitingStudents"><th>Student</th><th>Student ID</th><th>DNSC email</th><th>Status</th><th>Actions</th></tr>
+                <tr v-else><th>Student</th><th>Rank / XP</th><th>Missions passed</th><th>Quizzes taken</th><th>Status</th><th>Records</th></tr>
+              </thead>
               <tbody>
                 <tr v-for="student in filteredManagedStudents" :key="student.id || 'roster:' + student.studentId">
-                  <td data-label="Student"><div class="student-account-cell"><strong>{{ student.name }}</strong><span class="student-account-id">{{ student.studentId || 'No student ID' }}</span><span v-if="student.email">{{ student.email }}</span></div></td>
                   <template v-if="student.rosterOnly">
-                    <td v-for="label in ['Rank / XP', 'Missions passed', 'Quizzes taken']" :key="label" :data-label="label" class="student-unavailable">—</td>
+                    <td data-label="Student"><div class="student-account-cell"><strong>{{ student.name }}</strong></div></td>
+                    <td data-label="Student ID" class="roster-id">{{ student.studentId }}</td>
+                    <td data-label="DNSC email" class="roster-email">{{ student.email || '—' }}</td>
                     <td data-label="Status"><span class="student-status-badge student-status-badge--waiting" :class="{ 'student-status-badge--pending': student.status !== 'Awaiting signup' }">{{ student.status }}</span></td>
-                    <td data-label="Records">
+                    <td data-label="Actions">
                       <button v-if="student.removable" class="overview-action" type="button"
                         :disabled="studentManagementLoading || removingEntry" :aria-label="'Remove ' + student.name + ' from class list'"
                         @click="removeImportedStudent(student)">Remove from list</button>
@@ -1069,6 +1088,7 @@
                     </td>
                   </template>
                   <template v-else>
+                  <td data-label="Student"><div class="student-account-cell"><strong>{{ student.name }}</strong><span class="student-account-id">{{ student.studentId || 'No student ID' }}</span><span v-if="student.email">{{ student.email }}</span></div></td>
                   <td data-label="Rank / XP"><div class="student-rank-cell"><strong>{{ student.rank }}</strong><span>{{ student.xp }} XP</span></div></td>
                   <td data-label="Missions passed"><div class="student-progress-cell"><span class="mission-completion-badge">{{ student.missionsCompleted }}/{{ student.missionsTotal }}</span><span>{{ student.missionsFailed ? student.missionsFailed + ' to retry' : student.missionsTotal && student.missionsCompleted === student.missionsTotal ? 'All passed' : student.missionsCompleted ? 'In progress' : 'Not started' }}</span></div></td>
                   <td data-label="Quizzes taken"><div class="student-progress-cell"><span class="quiz-completion-badge">{{ student.quizzesCompleted }}/{{ student.quizzesTotal }}</span><span>{{ student.quizzesCompleted ? student.quizzesPassed + ' passed' : student.quizzesTotal ? 'Not started' : 'No quizzes assigned' }}</span></div></td>
@@ -1079,11 +1099,9 @@
               </tbody>
             </table>
           </div>
-          <p v-if="studentManagement && !studentManagementLoading && !studentManagementError && managedStudents.length" class="student-management-note student-management-footnote">
-            <span v-if="filteredManagedStudents.length !== managedStudents.length">Matching students: {{ filteredManagedStudents.length }} · </span>
-            <span>Enrolled students: {{ enrolledStudentCount }}</span>
-            <span v-if="managedStudents.length > enrolledStudentCount"> · Awaiting enrollment: {{ managedStudents.length - enrolledStudentCount }}</span>
-            <span> · Training records appear after enrollment.</span>
+          <p v-if="studentManagement && !studentManagementLoading && !studentManagementError && managedStudents.length" class="student-management-note student-management-footnote" role="status">
+            <span>{{ showWaitingStudents ? 'Not enrolled' : 'Enrolled students' }}: {{ filteredManagedStudents.length }}</span>
+            <span v-if="studentSearch.trim() || studentStatusFilter !== 'all'"> of {{ showWaitingStudents ? managedStudents.length - enrolledStudentCount : enrolledStudentCount }}</span>
           </p>
         </section>
         <!-- Leaderboards Section (Instructor) -->
@@ -5279,6 +5297,9 @@ const studentManagementLoading = ref(false);
 const studentManagementError = ref('');
 const studentSearch = ref('');
 const studentStatusFilter = ref('all');
+const studentEnrollmentFilter = ref('enrolled');
+const showWaitingStudents = computed(() => studentEnrollmentFilter.value === 'waiting');
+const studentTable = ref(null);
 const studentDetailLoading = ref(false);
 const studentDetailError = ref('');
 let studentManagementRequest = 0;
@@ -5291,24 +5312,36 @@ const matchesClassSubject = student => !classSubjectId.value || !student.enrolle
 const enrolledStudents = computed(() => (studentManagement.value?.students || []).filter(student =>
   !['pending', 'rejected'].includes(student.status) && matchesClassSubject(student)));
 const enrolledStudentCount = computed(() => enrolledStudents.value.length);
-const managedStudents = computed(() => {
-  const imported = (studentManagement.value?.rosterEntries || []).filter(matchesClassSubject);
-  if (!imported.length) return enrolledStudents.value;
-  return enrolledStudents.value.concat(imported.map(row => ({ ...row, rosterOnly: true })))
-    .sort((a, b) => a.name.localeCompare(b.name));
-});
+const waitingStudents = computed(() => (studentManagement.value?.rosterEntries || []).filter(matchesClassSubject)
+  .map(row => ({ ...row, rosterOnly: true })));
+const managedStudents = computed(() => enrolledStudents.value.concat(waitingStudents.value));
 const awaitingVerification = computed(() => (studentManagement.value?.awaitingVerification || []).filter(matchesClassSubject));
 const filteredManagedStudents = computed(() => {
   const search = studentSearch.value.trim().toLowerCase();
-  return managedStudents.value.filter(student =>
+  const group = showWaitingStudents.value ? waitingStudents.value : enrolledStudents.value;
+  return group.filter(student =>
     (studentStatusFilter.value === 'all' || student.status === studentStatusFilter.value) &&
     (!search || [student.name, student.studentId, student.email].some(value => String(value || '').toLowerCase().includes(search))));
 });
+watch(studentEnrollmentFilter, () => { studentStatusFilter.value = 'all'; }, { flush: 'sync' });
+watch([studentEnrollmentFilter, studentSearch, studentStatusFilter, classSubjectId], () => {
+  studentTable.value?.scrollTo({ top: 0, left: 0 });
+}, { flush: 'post' });
 const removingEntry = ref(false);
-function showImportedStudents() {
+function showEnrolledStudents() {
   studentSearch.value = '';
   studentStatusFilter.value = 'all';
+  studentEnrollmentFilter.value = 'enrolled';
   return fetchStudentManagement();
+}
+async function showImportedStudents(importedIds) {
+  studentSearch.value = '';
+  studentStatusFilter.value = 'all';
+  const updated = await fetchStudentManagement();
+  if (!updated) return;
+  const ids = new Set(importedIds);
+  studentEnrollmentFilter.value = waitingStudents.value.some(row => ids.has(row.studentId)) ? 'waiting' : 'enrolled';
+  studentTable.value?.scrollTo({ top: 0, left: 0 });
 }
 async function removeImportedStudent(row) {
   if (!row.rosterOnly || !row.removable || removingEntry.value) return;
@@ -5340,7 +5373,10 @@ async function fetchStudentManagement() {
     const data = await firebaseApi.getInstructorStudentManagement(instructorId, { signal: controller.signal });
     if (!Array.isArray(data?.students)) throw new Error('Invalid student response');
     if (request === studentManagementRequest && currentUser.value?.id === instructorId && userRole.value === 'instructor') {
+      const firstLoad = !studentManagement.value;
       studentManagement.value = data;
+      if (firstLoad && !enrolledStudentCount.value && waitingStudents.value.length) studentEnrollmentFilter.value = 'waiting';
+      return true;
     }
   } catch (error) {
     if (request === studentManagementRequest && error?.name !== 'AbortError') {
@@ -5364,6 +5400,7 @@ watch([() => currentUser.value?.id, userRole, activeScreen, instructorTab],
     studentManagementLoading.value = false;
     studentManagementError.value = '';
     studentSearch.value = '';
+    studentEnrollmentFilter.value = 'enrolled';
     studentStatusFilter.value = 'all';
     closeStudentDetail();
   }
@@ -20692,16 +20729,39 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 }
 
 /* Student Management */
-.student-management-panel { min-width: 0; }
+.missions-main.students-main { gap:16px; padding-block:22px 64px; }
+.students-main .instructor-brand-tab { margin-bottom:4px; font-size:clamp(1.5rem, 3vw, 2rem); }
+.students-main .instructor-header-subtitle { margin:0; font-size:.9rem; }
+.instructor-panel.student-management-panel { min-width:0; padding:16px 20px; }
+.student-management-panel .instructor-panel-title { margin:0; }
+.student-management-panel .instructor-panel-header { margin-bottom:10px; }
 .student-count { display: inline-flex; margin-left: 8px; padding: 2px 9px; border-radius: 999px; color: #7dd3fc; background: rgba(56,189,248,.12); font-size: .8rem; vertical-align: middle; }
 .student-management-note { margin: 6px 0 0; font-size: .82rem; line-height: 1.5; color: #94a3b8; }
-.student-management-filters { display: grid; grid-template-columns: minmax(0,1fr) 180px; gap: 14px; margin: 22px 0 16px; }
+.student-management-filters { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(165px,1fr) minmax(180px,1fr); gap:12px; margin:14px 0; }
 .student-management-filters label { display: grid; gap: 6px; min-width: 0; font-size: .75rem; color: #94a3b8; }
 .student-management-filters input, .student-management-filters select { box-sizing: border-box; width: 100%; min-width: 0; height: 40px; padding: 8px 12px; border: 1px solid rgba(56,189,248,.25); border-radius: 8px; color: #e2e8f0; background: #0c192a; font: inherit; font-size: .85rem; }
 .student-management-filters input:focus, .student-management-filters select:focus { outline: 2px solid rgba(56,189,248,.6); outline-offset: 2px; }
-.student-management-table { width: 100%; min-width: 0; }
-.student-management-table th { font-size: .68rem; white-space: nowrap; }
-.student-management-table td { padding: 16px 10px; vertical-align: middle; font-size: .82rem; }
+.instructor-table-wrap.student-management-table-wrap {
+  max-height:clamp(218px, calc(100dvh - 388px), 72dvh);
+  overflow:auto;
+  scrollbar-gutter:stable;
+  scrollbar-color:#476886 #0c192a;
+  scroll-padding-top:44px;
+  border:1px solid #2a4057;
+  border-radius:10px;
+  background:#101d30;
+}
+.student-management-table-wrap:focus-visible { outline:2px solid #7dd3fc; outline-offset:2px; }
+.student-management-table-wrap .student-management-table { width:100%; min-width:0; border-collapse:separate; border-spacing:0; }
+.student-management-table-wrap .student-management-table th {
+  position:sticky; top:0; z-index:1; padding:12px;
+  color:#b5c9df; background:#1b3149; font-size:.68rem; white-space:nowrap;
+  border-bottom:1px solid #37546e;
+}
+.student-management-table-wrap .student-management-table td { padding:10px 12px; vertical-align:middle; font-size:.82rem; }
+.student-management-table tbody tr:hover, .student-management-table tbody tr:focus-within { background:#172c42; }
+.student-management-table .roster-id { font-family:'Courier New', monospace; color:#cbd5e1; white-space:nowrap; }
+.student-management-table .roster-email { max-width:230px; overflow-wrap:anywhere; color:#b2c5db; }
 .student-account-cell, .student-rank-cell, .student-progress-cell { display: grid; gap: 5px; min-width: 0; }
 .student-account-cell { overflow-wrap: anywhere; }
 .student-account-cell strong { font-size: .93rem; color: #f1f5f9; }
@@ -20720,7 +20780,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .student-management-table .instructor-icon-btn--remove { width: 34px; height: 32px; color: #fee2e2; border-color: #ef4444; background: #7f1d1d; }
 .student-management-table .instructor-icon-btn--remove:focus-visible { outline: 2px solid #fca5a5; outline-offset: 2px; }
 .student-remove-icon { width: 16px; height: 16px; fill: currentColor; }
-.student-management-footnote { margin-top: 16px; }
+.student-management-footnote { margin-top:10px; font-variant-numeric:tabular-nums; }
 .student-management-panel button:disabled { opacity: .5; cursor: wait; }
 .student-management-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .student-management-error .overview-action { flex: 0 0 auto; }
@@ -20747,16 +20807,43 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .student-record-result { display: inline-block; padding: 4px 8px; border-radius: 6px; color: #94a3b8; background: rgba(148,163,184,.1); font-size: .75rem; white-space: nowrap; }
 .student-record-result--passed { color: #4ade80; background: rgba(34,197,94,.12); }
 .student-record-result--failed { color: #fbbf24; background: rgba(251,191,36,.12); }
-@media (max-width: 1050px) {
-  .student-management-table thead { display: none; }
-  .student-management-table tbody { display: grid; gap: 12px; }
-  .student-management-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border: 1px solid rgba(56,189,248,.15); border-radius: 10px; padding: 8px; }
-  .student-management-table td { display: block; border: 0; padding: 10px; min-width: 0; }
-  .student-management-table td::before { content: attr(data-label); display: block; margin-bottom: 7px; color: #94a3b8; font-size: .66rem; text-transform: uppercase; letter-spacing: .4px; }
-  .student-management-table td:first-child, .student-management-table td:last-child { grid-column: 1 / -1; }
+@media (min-width:721px) and (max-width:1180px) {
+  .student-management-table-wrap .student-account-cell { min-width:145px; }
+  .student-management-table-wrap .student-management-table th:first-child,
+  .student-management-table-wrap .student-management-table td:first-child { position:sticky; left:0; box-shadow:1px 0 #2a4057; }
+  .student-management-table-wrap .student-management-table th:first-child { z-index:2; }
+  .student-management-table-wrap .student-management-table td:first-child { background:#101d30; }
+}
+@media (max-width:900px) {
+  .instructor-table-wrap.student-management-table-wrap { max-height:55dvh; }
+}
+@media (max-width:720px) {
+  .instructor-panel.student-management-panel { padding:14px; }
+  .student-management-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .student-search-field { grid-column:1/-1; }
+  .student-management-filters select { text-overflow:ellipsis; }
+  .student-management-table, .student-management-table thead, .student-management-table tbody { display:block; }
+  .student-management-table thead { position:sticky; top:0; z-index:2; background:#1b3149; }
+  .student-management-table tr { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); align-items:center; }
+  .student-management-table thead th:not(:first-child,:nth-last-child(2)) { display:none; }
+  .student-management-table thead th { grid-column:span 3; }
+  .student-management-table tbody tr { padding:12px 10px; row-gap:6px; border-bottom:1px solid #2a4057; }
+  .student-management-table-wrap .student-management-table td { padding:0; border:0; min-width:0; overflow-wrap:anywhere; }
+  .student-management-table tr > :nth-last-child(2) { grid-column:4/-1; grid-row:1; text-align:right; }
+  .student-management-table td:last-child { grid-column:4/-1; grid-row:2; text-align:right; }
+  .student-management-table td:first-child { grid-column:1/4; grid-row:1/3; }
+  .student-management-table.waiting-list td:first-child { grid-row:1; }
+  .student-management-table.waiting-list .roster-id { grid-column:1/4; white-space:normal; }
+  .student-management-table.waiting-list .roster-email { grid-column:1/-1; max-width:none; font-size:.75rem; }
+  .student-management-table .instructor-row-actions { justify-content:flex-end; flex-wrap:wrap; gap:5px; }
+  .student-management-table .overview-action { padding:8px; }
+  .student-management-table:not(.waiting-list) td:nth-child(n+2):nth-child(-n+4) { grid-column:span 2; grid-row:3; align-self:start; padding-top:6px; }
+  .student-management-table:not(.waiting-list) td:nth-child(n+2):nth-child(-n+4)::before {
+    content:attr(data-label); display:block; color:#94a3b8; font-size:.68rem; margin-bottom:6px;
+  }
+  .student-management-table .student-rank-cell strong { font-size:.78rem; }
 }
 @media (max-width: 600px) {
-  .student-management-filters { grid-template-columns: minmax(0,1fr); }
   .student-management-error { align-items: stretch; flex-direction: column; }
   .student-record-profile { align-items: start; flex-direction: column; }
   .student-record-rank { text-align: left; }
