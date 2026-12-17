@@ -12,7 +12,9 @@ import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 import { compareStudentRank, hasConfirmedRegistration, hasVerifiedEmail, isEnrollmentCourse, loadClassMembers, needsSubjectEnrollment, normalizeStudentId,
   searchStudentDirectory, validStudentId } from '../services/studentClassList.js';
-import { confirmStudentEmail, hasStudentConfirmation, readStudentForVerification,
+import { checkRegistration, entryRef, importClassList, readClassList, releaseStudentEntry, removeClassEntry, RosterError, studentAccounts } from '../services/classRoster.js';
+import { matchesClassEntry } from '../../shared/classList.js';
+import { checkPendingClass, confirmStudentEmail, hasStudentConfirmation, readStudentForVerification,
   sendStudentConfirmation, startStudentVerification } from '../services/studentFirebaseAuth.js';
 
 const { db } = firebase;
@@ -34,7 +36,7 @@ router.post('/signup', signupLimit, async (req, res) => {
     const studentId = normalizeStudentId(req.body?.studentId);
     const email = normalizeAccountEmail(req.body?.email);
 
-    if (!validStudentId(studentId) || typeof name !== 'string' || !name.trim() || !email || !password) {
+    if (!validStudentId(studentId) || studentId.includes('@') || typeof name !== 'string' || !name.trim() || name.length > 150 || !email || !password) {
       return res.status(400).json({ 
         error: 'Bad Request', 
         message: 'Enter your student ID, full name, email and password.'
@@ -87,7 +89,8 @@ router.post('/signup', signupLimit, async (req, res) => {
     };
 
     Object.assign(studentData, studentProgressionFields(studentData, await loadRankSettings()));
-    const docRef = await createNewAccount(db, 'student', email, (transaction, ref) => {
+    const docRef = await createNewAccount(db, 'student', email, async (transaction, ref) => {
+      await checkRegistration(db, transaction, studentData);
       transaction.set(ref, studentData);
       writeActivity(db, transaction, {
         actor: enrollmentActor(ref.id, name), action: 'Register', module: 'Enrollment',
@@ -104,6 +107,7 @@ router.post('/signup', signupLimit, async (req, res) => {
       res.status(201).json({ studentId: docRef.id, message: 'Your account was created. Sign in to verify your email.' });
     }
   } catch (error) {
+    if (error instanceof RosterError) return res.status(error.status).json({ message: error.message });
     console.error('Signup error:', error);
     res.status(500).json({ 
       error: 'Server Error', 
@@ -117,6 +121,32 @@ function requireClassInstructor(req, res, next) {
   next();
 }
 const validSyllabusId = id => typeof id === 'string' && !!id && !id.includes('/') && id.length <= 1500;
+
+router.route('/class-list')
+  .all(requireMissionUser, requireClassInstructor)
+  .get(classListRequest(async (req, id, subject) => ({ rows: await readClassList(db, id, subject) })))
+  .post(classListRequest((req, id, subject) => importClassList(db, id, subject, req.body.rows)))
+  .delete(classListRequest(async (req, id, subject) => {
+    const studentId = normalizeStudentId(req.body.studentId);
+    if (!validStudentId(studentId)) throw new RosterError(400, 'Select a student.');
+    await removeClassEntry(db, id, subject, studentId);
+    return { removed: true };
+  }));
+
+function classListRequest(handler) {
+  return async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const syllabusId = req.method === 'GET' ? req.query.syllabusId : req.body?.syllabusId;
+    if (!validSyllabusId(syllabusId)) return res.status(400).json({ message: 'Select a subject.' });
+    try {
+      res.json(await handler(req, req.missionUser.id, syllabusId));
+    } catch (error) {
+      if (error instanceof RosterError) return res.status(error.status).json({ message: error.message });
+      console.error('Class list request failed:', error.code || error.name);
+      res.status(503).json({ message: 'Unable to access the class list. Try again.' });
+    }
+  };
+}
 
 router.get('/enrollments', requireMissionUser, requireClassInstructor, async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -184,6 +214,16 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
       if (assignedInstructor && assignedInstructor !== actor.id) return 'conflict';
       if (['inactive', 'rejected'].includes(profile.status)) return 'disabled';
       if (assignedInstructor === actor.id && profile.enrolledSyllabusId === syllabusId && profile.status === 'active') return 'enrolled';
+      const ref = entryRef(db, studentId);
+      const entry = (await transaction.get(ref)).data();
+      if (entry) {
+        if (entry.instructorId !== actor.id || (entry.accountId && entry.accountId !== account.id) ||
+            !matchesClassEntry(entry, profile) || !hasConfirmedRegistration(profile)) return 'listed';
+        if (entry.syllabusId !== syllabusId) {
+          if (assignedInstructor !== actor.id || entry.accountId !== account.id) return 'listed';
+          transaction.delete(ref);
+        } else transaction.update(ref, { accountId: account.id });
+      }
       transaction.update(account.ref, { instructorid: actor.id, enrolledSyllabusId: syllabusId,
         status: 'active', approvedBy: actor.id, approvedAt: new Date() });
       writeActivity(db, transaction, {
@@ -204,6 +244,7 @@ router.post('/enroll', requireMissionUser, requireClassInstructor, async (req, r
     if (result === 'unverified') return res.status(409).json({ code: 'EMAIL_NOT_VERIFIED',
       message: 'This student must verify their email in HelmQuest before enrollment.' });
     if (result === 'conflict') return res.status(409).json({ code: 'ALREADY_ASSIGNED', message: 'This student already belongs to another instructor.' });
+    if (result === 'listed') return res.status(409).json({ message: 'Check the existing class list entry and verified student details before enrolling.' });
     if (result === 'disabled') return res.status(409).json({ message: 'Ask the administrator to review this student account.' });
     req.activityRecorded = true;
     res.json({ message: 'Student enrolled in the subject.', instructorName: actor.name || actor.fullName || 'Your class' });
@@ -388,12 +429,31 @@ router.put('/:id', requireMissionUser, requireStudentManager, async (req, res) =
     if (status === 'active' && !hasVerifiedEmail(student)) return res.status(409).json({ message: 'Wait for the student to verify their email.' });
     const update = {};
     if (typeof name === 'string' && name.trim()) update.name = name.trim();
-    if (typeof studentId === 'string' && studentId.trim()) update.studentId = studentId.trim();
+    const nextId = normalizeStudentId(studentId);
+    if (nextId && nextId !== normalizeStudentId(student.studentId || student.studentid)) {
+      if (!validStudentId(nextId) || nextId.includes('@')) return res.status(400).json({ message: 'Enter a valid student ID.' });
+      update.studentId = nextId;
+    }
     if (['active', 'inactive', 'pending', 'rejected'].includes(status)) update.status = status;
-    if (Object.keys(update).length) await req.managedStudent.ref.update(update);
+    if (update.studentId) {
+      await db.runTransaction(async transaction => {
+        const current = await transaction.get(req.managedStudent.ref);
+        if (!current.exists || (req.missionUser.role === 'instructor' &&
+            (current.data().instructorid || current.data().instructorId) !== req.missionUser.id)) {
+          throw new RosterError(404, 'Student not found in your class.');
+        }
+        if ((await transaction.get(entryRef(db, nextId))).exists ||
+            (await studentAccounts(db, [nextId], transaction)).has(nextId)) {
+          throw new RosterError(409, 'This student ID already belongs to an account or class list.');
+        }
+        await releaseStudentEntry(db, transaction, current);
+        transaction.update(current.ref, update);
+      });
+    } else if (Object.keys(update).length) await req.managedStudent.ref.update(update);
     await synchronizeStudentProgression(req.managedStudent.ref);
     res.json({ message: 'Student updated successfully' });
   } catch (error) {
+    if (error instanceof RosterError) return res.status(error.status).json({ message: error.message });
     res.status(500).json({ message: 'Could not update the student.' });
   }
 });
@@ -425,7 +485,15 @@ router.put('/:id/scores', requireMissionUser, requireStudentTrainingAccess, asyn
 // DELETE /api/v1/students/:id - Delete student
 router.delete('/:id', requireMissionUser, requireStudentManager, async (req, res) => {
   try {
-    await db.collection('students').doc(req.params.id).delete();
+    const removed = await db.runTransaction(async transaction => {
+      const account = await transaction.get(req.managedStudent.ref);
+      if (!account.exists || (req.missionUser.role === 'instructor' &&
+          (account.data().instructorid || account.data().instructorId) !== req.missionUser.id)) return false;
+      await releaseStudentEntry(db, transaction, account);
+      transaction.delete(account.ref);
+      return true;
+    });
+    if (!removed) return res.status(404).json({ message: 'Student not found in your class.' });
     res.json({ message: 'Student deleted successfully' });
   } catch (error) {
     res.status(500).json({ error: 'Server Error', message: error.message });
@@ -439,36 +507,25 @@ router.post('/login', loginLimit, async (req, res) => {
     const email = normalizeAccountEmail(req.body?.email);
     const password = req.body?.password;
 
-    if (!validAccountEmail(email) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 512) {
+    const studentId = normalizeStudentId(req.body?.studentId);
+    if (!(studentId ? validStudentId(studentId) : validAccountEmail(email)) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 512) {
       return res.status(400).json({ 
         error: 'Bad Request', 
-        message: 'Email and password are required' 
+        message: 'Enter your student ID or email and password.'
       });
     }
 
-    // Find student by email
-    const snapshot = await db.collection('students')
-      .where('email', '==', email)
-      .limit(1)
-      .get();
-    
-    if (snapshot.empty) {
-      return res.status(401).json({ 
-        error: 'Unauthorized', 
-        message: 'Invalid email or password' 
-      });
-    }
-
-    const studentDoc = snapshot.docs[0];
-    const studentData = studentDoc.data();
+    const studentDoc = studentId ? (await studentAccounts(db, [studentId])).get(studentId)
+      : (await db.collection('students').where('email', '==', email).limit(1).get()).docs[0];
+    const studentData = studentDoc?.data();
 
     // Verify password
-    const passwordMatch = typeof studentData.password === 'string' && await bcrypt.compare(password, studentData.password);
+    const passwordMatch = typeof studentData?.password === 'string' && await bcrypt.compare(password, studentData.password);
     
     if (!passwordMatch) {
       return res.status(401).json({ 
         error: 'Unauthorized', 
-        message: 'Invalid email or password' 
+        message: 'Invalid student ID, email or password.'
       });
     }
 
@@ -548,14 +605,16 @@ router.post('/send-verification', verificationLimit, requireStudentVerification,
 });
 
 router.post('/session', verificationLimit, requireStudentVerification, async (req, res) => {
-  const { proof, decoded, profile } = req.verification;
+  const { proof, decoded } = req.verification;
+  let { profile } = req.verification;
   try {
     if (decoded.email_verified !== true || !hasStudentConfirmation(profile, decoded.uid)) {
       return res.status(403).json({
         code: 'EMAIL_NOT_VERIFIED', message: 'Email not confirmed yet. Open the latest email link, select Continue, then Confirm email in HelmQuest.'
       });
     }
-    if (!['active', 'pending'].includes(profile.status)) {
+    if (profile.status === 'pending') profile = await checkPendingClass(db, proof, decoded.email);
+    if (!profile || !['active', 'pending'].includes(profile.status)) {
       return res.status(403).json({ message: 'Account disabled. Contact your instructor.' });
     }
     const settings = await loadRankSettings();

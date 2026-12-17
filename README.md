@@ -6,13 +6,22 @@ HelmQuest is a browser-based maritime training system for Davao del Norte State 
 
 | Role | Features |
 | --- | --- |
-| Student | Register and select an instructor, open syllabi and lesson PDFs or video links, complete practical missions and quizzes, review scores and safety deductions, track XP and rank, view training records and leaderboards, and adjust account and simulation settings. |
-| Instructor | Review enrollment requests, manage class rosters, view and export results, publish syllabi and lesson materials, build missions and quizzes, add learning buoys and objectives, and configure retakes. |
+| Student | Register, verify a DNSC email, open assigned lessons, complete missions and quizzes, review scores and safety deductions, track XP and rank, view training records and leaderboards, and adjust account and simulation settings. |
+| Instructor | Upload class lists, enroll students manually, view and export results, publish syllabi and lesson materials, build missions and quizzes, add learning buoys and objectives, and configure retakes. |
 | Administrator | Review system totals and training activity, manage instructor and student accounts, transfer students, assign syllabi, and search the activity log. |
 | All signed-in roles | Receive application notifications relevant to their role and mark them as read or unread. |
 | Visitor | Explore the simulator in free-sail mode. |
 
 The simulator covers vessel controls, weather and sea state, charts and headings, collision and safety scoring, docking and anchoring, buoy interactions, and lesson-specific chart and vessel exercises.
+
+## Class lists and sign-in
+
+1. In **Students → Upload class list**, select a published subject and preview a file. Use an Excel workbook (.xlsx), CSV or text-based PDF with column headers on each page. Each import supports 150 students and 3 MB. Use official IDs. The [CSV template](public/class-list-template.csv) includes optional middle initials and DNSC email addresses.
+2. Select **Import class list** to add or update rows. The browser sends only IDs, names and optional emails. Review skipped IDs for conflicting details or assignments. The system supports one instructor and subject assignment per account. Imports preserve prior assignments. Remove unclaimed rows individually to correct misplaced entries.
+3. Students register with their ID, full name, DNSC email and password. A matching row enrolls them upon Firebase email confirmation. Already verified accounts can match when the instructor imports the list. Students sign in with an ID or email and password.
+4. A blank roster email permits any verified DNSC address that matches the listed ID and name. Include official DNSC emails when available to bind each row to a specific mailbox. Students missing from the list can verify and sign in without subject access. Use **Enroll a student** to assign them manually.
+
+Keep the Firestore collection **classListEntries** private to the backend. Merge the rules in [student-access.firestore.rules](firebase/student-access.firestore.rules) into your deployed rules and exclude this collection from broader client grants.
 
 ## Run locally
 
@@ -53,4 +62,4 @@ The frontend uses Vue, Vite, Three.js and PDF.js. The backend uses Express, Fire
 - [Student and instructor email setup](docs/account-email.md)
 - [Final submission evidence and recording plan](docs/final-submission.md)
 
-Use DNSC student email addresses to register real student test profiles. Create or assign an evaluation instructor, approve the student from that instructor's class, and publish a syllabus with at least one complete lesson, practical mission, and quiz. Use designated evaluation accounts and sample records for all three roles.
+Use designated evaluation accounts and sample records for all three roles. Have the instructor publish a syllabus with at least one complete lesson, practical mission and quiz. Import the class list and verify the test student's DNSC email, or enroll the verified student manually.

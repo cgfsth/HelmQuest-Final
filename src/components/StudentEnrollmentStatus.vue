@@ -4,7 +4,7 @@
       <BookOpen :size="25" aria-hidden="true" />
       <h2 id="enrollment-title">No subjects yet</h2>
     </div>
-    <p>Share your student ID and registered email with your instructor so they can enroll you.</p>
+    <p>No class list has matched your account yet. Share your student ID and registered email with your instructor for manual enrollment.</p>
     <dl>
       <div><dt>Student ID</dt><dd>{{ student.studentId || 'Unavailable' }}</dd></div>
       <div><dt>Registered email</dt><dd>{{ student.email }}</dd></div>

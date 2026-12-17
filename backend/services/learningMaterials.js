@@ -151,6 +151,14 @@ export function createLearningMaterialsService({ db, bucket, timestamp, demos = 
       if (!initial.exists) return true;
       if (name === 'syllabi' && initial.data().status === 'deleting') {
         if (initial.data().relatedRecordDeletion) await cleanupSyllabusRecords(db, id, initial.data().relatedRecordDeletion);
+        // A deleted subject must not reserve student IDs for future signups.
+        const entries = await col('classListEntries').where('syllabusId', '==', id).get();
+        for (let offset = 0; offset < entries.size; offset += 200) {
+          await db.runTransaction(async tx => {
+            const batch = await Promise.all(entries.docs.slice(offset, offset + 200).map(entry => tx.get(entry.ref)));
+            for (const entry of batch) if (entry.data()?.syllabusId === id) tx.delete(entry.ref);
+          });
+        }
         // Keep the parent tombstone until every child and its files are gone.
         // This also resumes a cascade interrupted after the atomic hide step.
         let complete = true;

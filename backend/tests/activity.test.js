@@ -675,3 +675,81 @@ test('scheduled openings notify active members of the assigned class once', asyn
   expect(notices.map(([key]) => key.split('/')[1]).sort()).toEqual(['instructor:scheduled-teacher', 'student:eligible']);
   expect([...records.values()].filter(data => data.action === 'Open scheduled activity')).toHaveLength(1);
 });
+
+test('a roster matches a name and ID, and activates only after the DNSC link is confirmed', async () => {
+  const api = request(app);
+  const teacher = token('teacher', 'instructor');
+  const syllabusId = 'navigation-demo';
+  const path = '/students/class-list';
+  const row = { studentId: '2023-76543', firstName: 'Ari May', middleInitial: 'L.', surname: 'Cruz', phone: 'private' };
+  const upload = (rows, subject = syllabusId) => api.post(path).set('Authorization', teacher).send({ rows, syllabusId: subject });
+  await upload([row], 'other-navigation').expect(404);
+  await upload([row, row]).expect(400);
+  await upload([{ ...row, email: 'ari@example.com' }]).expect(400);
+  await upload([row]).expect(200, { saved: 1, enrolled: 0, skipped: [] });
+  const list = () => api.get(path).query({ syllabusId }).set('Authorization', teacher).expect(200);
+  expect((await list()).body.rows[0]).toMatchObject({ studentId: row.studentId, status: 'Awaiting signup' });
+  expect([...records.values()].some(value => value.phone === 'private')).toBe(false);
+  const email = 'ari.test@dnsc.edu.ph';
+  const password = 'example-only';
+  const signup = { name: 'Cruz, Ari May L', studentId: row.studentId, email, password, instructorId: 'other' };
+  await api.post('/students/signup').send({ ...signup, name: 'Wrong Student' }).expect(409);
+  const { body } = await api.post('/students/signup').send(signup).expect(201);
+  await api.post('/students/signup').send({ ...signup, email: 'another@dnsc.edu.ph' }).expect(409);
+  const login = await api.post('/students/login').send({ studentId: row.studentId, password }).expect(200);
+  await studentSession(api, login.body, email).expect(403);
+  expect((await list()).body.rows[0].status).toBe('Awaiting verification');
+  await followVerificationLink(api, body, email);
+  const result = await studentSession(api, login.body, email).expect(200);
+  expect(result.body.student).toMatchObject({ instructorid: 'teacher', enrolledSyllabusId: syllabusId, enrollmentPending: false });
+  expect((await list()).body.rows[0]).toMatchObject({ status: 'Enrolled', email, removable: false });
+  await upload([row]).expect(200, { saved: 1, enrolled: 0, skipped: [] });
+  await upload([row], 'seamanship-demo').expect(200, { saved: 0, enrolled: 0, skipped: [row.studentId] });
+  await api.delete(path).set('Authorization', teacher).send({ syllabusId, studentId: row.studentId }).expect(409);
+  await api.get(path).query({ syllabusId }).set('Authorization', token('other', 'instructor')).expect(404);
+  await api.post(path).set('Authorization', 'Bearer ' + result.body.sessionToken).send({ syllabusId, rows: [row] }).expect(403);
+});
+
+test('a later class list enrolls an existing verified student and protects optional roster emails', async () => {
+  const api = request(app);
+  const path = '/students/class-list';
+  const teacher = token('teacher', 'instructor');
+  const syllabusId = 'seamanship-demo';
+  const row = { studentId: '2023-61125', name: 'Test Student', email: 'test.late@dnsc.edu.ph' };
+  const { body } = await api.post('/students/signup').send({ ...row, password: 'example-only' }).expect(201);
+  await followVerificationLink(api, body, row.email);
+  const pending = await studentSession(api, body, row.email).expect(200);
+  expect(pending.body.student.enrollmentPending).toBe(true);
+  const other = { ...row, studentId: '2023-32188', email: 'roster.other@dnsc.edu.ph' };
+  await api.post(path).set('Authorization', teacher).send({ syllabusId, rows: [row, other] })
+    .expect(200, { saved: 2, enrolled: 1, skipped: [] });
+  const check = await api.get('/students/me/enrollment').set('Authorization', 'Bearer ' + pending.body.sessionToken).expect(200);
+  expect(check.body).toMatchObject({ enrolled: true, enrolledSyllabusId: syllabusId });
+  await api.post('/students/signup').send({ ...other, email: 'wrong@dnsc.edu.ph', password: 'example-only' }).expect(409);
+  await api.delete(path).set('Authorization', token('other', 'instructor')).send({ syllabusId, studentId: other.studentId }).expect(404);
+  await api.delete(path).set('Authorization', teacher).send({ syllabusId, studentId: other.studentId }).expect(200);
+});
+
+test('a verified student can claim a republished class at login and deletion releases the ID', async () => {
+  const api = request(app);
+  const teacher = token('teacher', 'instructor');
+  const syllabusId = 'roster-republish';
+  const subject = { ...records.get('syllabi/navigation-demo') };
+  records.set('syllabi/' + syllabusId, subject);
+  const row = { studentId: '2023-81615', name: 'Demo Cadet', email: 'demo.republish@dnsc.edu.ph' };
+  const signup = { ...row, password: 'example-only' };
+  const { body } = await api.post('/students/signup').send(signup).expect(201);
+  await api.post('/students/class-list').set('Authorization', teacher).send({ syllabusId, rows: [row] })
+    .expect(200, { saved: 1, enrolled: 0, skipped: [] });
+  subject.published = false;
+  await followVerificationLink(api, body, row.email);
+  const pending = await studentSession(api, body, row.email).expect(200);
+  expect(pending.body.student.enrollmentPending).toBe(true);
+  subject.published = true;
+  const login = await api.post('/students/login').send({ studentId: row.studentId, password: signup.password }).expect(200);
+  const result = await studentSession(api, login.body, row.email).expect(200);
+  expect(result.body.student).toMatchObject({ enrolledSyllabusId: syllabusId, enrollmentPending: false });
+  await api.delete('/students/' + body.studentId).set('Authorization', teacher).expect(200);
+  const saved = await api.get('/students/class-list').query({ syllabusId }).set('Authorization', teacher).expect(200);
+  expect(saved.body.rows).toEqual([]);
+});

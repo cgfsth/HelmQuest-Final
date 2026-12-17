@@ -28,6 +28,7 @@ const remove = (id, extra = {}, auth = headers()) => request(f.app).delete(`/lea
 test.each([false, true])('confirmed deletion removes a complete syllabus (official: %s) and only its own materials', async official => {
   const { id } = await course(official);
   await course();
+  f.records.classListEntries = { linked: { syllabusId: id }, unrelated: { syllabusId: 'other' } };
   f.records.missions = { mission: { title: 'Retained mission' } };
   f.records.quiz = { quiz: { title: 'Retained quiz' } };
   f.records.mission_score = { score: { studentId: 'sa', score: 90 } };
@@ -38,6 +39,7 @@ test.each([false, true])('confirmed deletion removes a complete syllabus (offici
   const result = await remove(id).expect(200);
   expect(result.body.cleanupPending).toBe(false);
   expect(f.records.syllabi[id]).toBeUndefined();
+  expect(f.records.classListEntries).toEqual({ unrelated: { syllabusId: 'other' } });
   for (const name of ['syllabus_modules', 'learning_activities']) {
     expect(Object.values(f.records[name]).some(item => item.syllabusId === id)).toBe(false);
     for (const [key, value] of Object.entries(retained[name])) if (value.syllabusId !== id) expect(f.records[name][key]).toEqual(value);

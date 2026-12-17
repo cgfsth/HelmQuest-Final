@@ -409,19 +409,30 @@ export function searchEnrollmentStudents(query, signal) {
   });
 }
 
+export function getClassList(syllabusId) {
+  return apiFetch('/students/class-list?' + new URLSearchParams({ syllabusId }), { timeoutMs: 30000 });
+}
+export function uploadClassList(syllabusId, rows) {
+  return apiFetch('/students/class-list', { method: 'POST', body: JSON.stringify({ syllabusId, rows }), timeoutMs: 60000 });
+}
+export function removeClassEntry(syllabusId, studentId) {
+  return apiFetch('/students/class-list', { method: 'DELETE', body: JSON.stringify({ syllabusId, studentId }) });
+}
+
 export function enrollStudent(enrollment) {
   return apiFetch('/students/enroll', { method: 'POST', body: JSON.stringify(enrollment), timeoutMs: 20000 });
 }
 
 /**
  * Authenticate student against Firestore
- * @param {string} email - Student email (should end with @dnsc.edu.ph)
+ * @param {string} identifier - Registered email or student ID
  * @param {string} password - Plain text password
  * @returns {Promise} Resolves to student data or rejects with error
  */
-export async function loginStudent(email, password, options = {}) {
+export async function loginStudent(identifier, password, options = {}) {
   clearSession();
-  return apiFetch('/students/login', { method: 'POST', body: JSON.stringify({ email, password }), timeoutMs: loginTimeoutMs, ...options });
+  const account = identifier.includes('@') ? { email: identifier } : { studentId: identifier.trim().toUpperCase() };
+  return apiFetch('/students/login', { method: 'POST', body: JSON.stringify({ ...account, password }), timeoutMs: loginTimeoutMs, ...options });
 }
 
 export function sendStudentVerificationEmail(idToken, verificationToken) {

@@ -12,6 +12,10 @@ function verifiedApprovedStudent(studentId) {
     && get(profile).data.status == 'active';
 }
 
+match /classListEntries/{document=**} {
+  allow read, write: if false;
+}
+
 match /students/{document=**} {
   allow read, write: if false;
 }

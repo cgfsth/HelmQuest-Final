@@ -4,6 +4,7 @@ import { issueStudentVerificationToken } from './authSession.js';
 import { accountTime, normalizeAccountEmail, passwordFingerprint } from './accountSecurity.js';
 import { writeActivity } from './activity.js';
 import { hasConfirmedRegistration, isEnrollmentCourse } from './studentClassList.js';
+import { claimClassEntry } from './classRoster.js';
 
 export async function startStudentVerification(auth, id, profile) {
   const email = normalizeAccountEmail(profile.email);
@@ -28,9 +29,21 @@ function matchesStudent(profile, proof, email) {
     (!profile.firebaseUid || profile.firebaseUid === proof.firebaseUid);
 }
 
-export async function readStudentForVerification(db, proof, email) {
-  const profile = (await db.collection('students').doc(proof.id).get()).data();
+export async function readStudentForVerification(db, proof, email, transaction) {
+  const ref = db.collection('students').doc(proof.id);
+  const profile = (await (transaction ? transaction.get(ref) : ref.get())).data();
   return matchesStudent(profile, proof, email) ? profile : null;
+}
+
+export function checkPendingClass(db, proof, email) {
+  return db.runTransaction(async transaction => {
+    const profile = await readStudentForVerification(db, proof, email, transaction);
+    if (!profile || !hasStudentConfirmation(profile, proof.firebaseUid)) return null;
+    const claim = await claimClassEntry(db, transaction, proof.id, profile);
+    if (!claim) return profile;
+    transaction.update(db.collection('students').doc(proof.id), claim.fields);
+    return { ...profile, ...claim.fields };
+  });
 }
 
 // Only Firebase receives the continuation secret. Neither signup nor the status
@@ -80,11 +93,13 @@ export async function confirmStudentEmail(db, auth, token) {
         !matchesStudent(profile, proof, user.email) || ['inactive', 'rejected'].includes(profile.status)) return false;
 
     const now = new Date();
-    const instructorId = profile.instructorid || profile.instructorId;
-    const course = profile.status === 'pending' && profile.enrolledSyllabusId
-      ? (await transaction.get(db.collection('syllabi').doc(profile.enrolledSyllabusId))).data() : null;
+    const claim = await claimClassEntry(db, transaction, proof.id, profile);
+    const instructorId = claim?.fields.instructorid || profile.instructorid || profile.instructorId;
+    const course = claim?.course || (profile.status === 'pending' && profile.enrolledSyllabusId
+      ? (await transaction.get(db.collection('syllabi').doc(profile.enrolledSyllabusId))).data() : null);
     const enrolled = isEnrollmentCourse(course, instructorId);
     const updates = {
+      ...claim?.fields,
       firebaseUid: user.uid, firebaseEmailVerifiedAt: now, emailLinkConfirmedAt: now,
       emailVerifiedAt: profile.emailVerifiedAt || now,
       ...(enrolled && { status: 'active', approvedBy: instructorId, approvedAt: now })

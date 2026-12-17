@@ -34,6 +34,7 @@ export function createActivityStore(seed = {}) {
       get: async () => {
         const rows = [...records.entries()].filter(([key, row]) => key.startsWith(path + '/') &&
           key.split('/').length === path.split('/').length + 1 && filters.every(([field, operator, value]) => {
+            if (operator === 'in') return value.includes(row[field]);
             if (operator === '>=') return row[field] >= value;
             if (operator === '<=') return row[field] <= value;
             return row[field] === value;

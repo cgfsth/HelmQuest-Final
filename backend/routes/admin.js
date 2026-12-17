@@ -7,6 +7,7 @@ import { createAccountEmailFlows, emailFailure } from '../services/accountEmailF
 import { createNewAccount, findAccountByEmail, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 import { writeActivity } from '../services/activity.js';
 import { hasVerifiedEmail, needsRegistrationLink } from '../services/studentClassList.js';
+import { releaseStudentEntry } from '../services/classRoster.js';
 import {
   loadAdminInstructors,
   loadAdminStats,
@@ -356,9 +357,13 @@ router.put('/students/:id/transfer', async (req, res) => {
     }
     const oldInstructorId = studentDoc.data().instructorid ?? studentDoc.data().instructorId ?? null;
     
-    await studentRef.update({
-      instructorid: newInstructorId,
-      updatedAt: new Date()
+    await db.runTransaction(async transaction => {
+      const current = await transaction.get(studentRef);
+      if (!current.exists || !hasVerifiedEmail(current.data())) throw new Error('Student account has changed.');
+      const changed = (current.data().instructorid || current.data().instructorId) !== newInstructorId;
+      if (changed) await releaseStudentEntry(db, transaction, current);
+      transaction.update(studentRef, { instructorid: newInstructorId, updatedAt: new Date(),
+        ...(changed && current.data().enrolledSyllabusId && { enrolledSyllabusId: null }) });
     });
     
     // Log transfer (would add to audit log collection)

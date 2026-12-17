@@ -38,8 +38,8 @@ export function createNewAccount(db, role, email, writeProfile) {
   return db.runTransaction(async transaction => {
     const previous = (await transaction.get(reservation)).data();
     if (previous?.accountId && (await transaction.get(accounts.doc(previous.accountId))).exists) return null;
+    await writeProfile(transaction, account);
     transaction.set(reservation, { accountId: account.id });
-    writeProfile(transaction, account);
     return account;
   });
 }

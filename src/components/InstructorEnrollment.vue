@@ -1,9 +1,29 @@
 <template>
   <section class="enrollment-panel">
-    <button class="enroll-button" type="button" :aria-expanded="open" :disabled="saving" @click="toggle">
-      {{ open ? 'Close enrollment form' : 'Enroll a student' }}
-    </button>
-    <div v-if="open" class="enrollment-form">
+    <div class="enrollment-actions">
+      <button class="enroll-button primary" type="button" :aria-expanded="open && bulk" :disabled="saving" @click="toggle(true)">
+        <Upload :size="16" /> {{ open && bulk ? 'Close class list' : 'Upload class list' }}
+      </button>
+      <button class="enroll-button" type="button" :aria-expanded="open && !bulk" :disabled="saving" @click="toggle(false)">
+        <UserPlus :size="16" /> {{ open && !bulk ? 'Close enrollment form' : 'Enroll a student' }}
+      </button>
+    </div>
+    <div v-if="open && bulk" class="enrollment-form">
+      <label>
+        <span>Subject</span>
+        <select v-model="syllabusId" :disabled="loading || saving || !subjects.length">
+          <option value="" disabled>{{ loading ? 'Loading subjects…' : 'Select a published subject' }}</option>
+          <option v-for="item in subjects" :key="item.id" :value="item.id">{{ item.title }}</option>
+        </select>
+      </label>
+      <p v-if="loadingError" class="warning" role="alert">
+        {{ loadingError }} <button class="retry" type="button" @click="loadSubjects">Try again</button>
+      </p>
+      <p v-else-if="!loading && !subjects.length">Publish a subject in Syllabus Management to upload a class list.</p>
+      <ClassListUpload v-else-if="subject && !loading" :key="syllabusId" :syllabus-id="syllabusId"
+        @busy="saving = $event" @imported="emit('enrolled')" />
+    </div>
+    <div v-else-if="open" class="enrollment-form">
       <form class="lookup" role="search" aria-label="Registered student accounts" @submit.prevent="search()">
         <label>
           <span>Find a student</span>
@@ -71,11 +91,13 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { Search } from '@lucide/vue';
+import { Search, Upload, UserPlus } from '@lucide/vue';
+import ClassListUpload from './ClassListUpload.vue';
 import { enrollStudent, listLearningSyllabi, searchEnrollmentStudents } from '../api/firebaseApi.js';
 
 const emit = defineEmits(['enrolled', 'subject-change']);
 const open = ref(false);
+const bulk = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const subjects = ref([]);
@@ -107,8 +129,9 @@ function resetSearch() {
   email.value = message.value = error.value = '';
 }
 
-function toggle() {
-  open.value = !open.value;
+function toggle(upload) {
+  open.value = !open.value || bulk.value !== upload;
+  bulk.value = upload;
   if (open.value) void loadSubjects();
   else {
     query.value = '';
@@ -188,6 +211,7 @@ async function submit() {
 
 <style scoped>
 .enrollment-panel { container-type:inline-size; min-width:0; margin:0 0 1rem; }
+.enrollment-actions { display:flex; flex-wrap:wrap; gap:10px; }
 .enrollment-form { display:grid; gap:14px; margin-top:12px; padding:16px; border:1px solid #27465e; border-radius:12px; background:#10283a; color:#eef7ff; font-size:14px; line-height:1.45; }
 .enrollment-form * { box-sizing:border-box; min-width:0; }
 form { display:grid; gap:12px; align-items:end; grid-template-columns:minmax(0,1fr) auto; }

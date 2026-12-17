@@ -735,7 +735,7 @@
              : 'Student Terminal') }}
         </h1>
         <p class="auth-tagline">
-          {{ authMode === 'signup' ? 'Verify your DNSC email to finish registration'
+          {{ authMode === 'signup' ? 'Use the ID and full name on your class list. Verify your DNSC email to enroll automatically.'
              : (instructorLoginMode || adminLoginMode) ? 'HELMQUEST CONTROL COCKPIT' : 'MARITIME TRAINING PLATFORM' }}
         </p>
 
@@ -743,18 +743,18 @@
         <form v-if="authMode === 'signin'" class="auth-form" :aria-busy="authSubmitting"
           @submit.prevent="mockAuthenticate" @keydown.enter="submitLoginOnEnter">
           <label class="auth-field">
-            <span>{{ adminLoginMode ? 'ADMIN EMAIL ADDRESS' : 'EMAIL ADDRESS' }}</span>
+            <span>{{ adminLoginMode ? 'ADMIN EMAIL ADDRESS' : instructorLoginMode ? 'EMAIL ADDRESS' : 'STUDENT ID OR EMAIL' }}</span>
             <div class="input-wrapper">
               <span class="input-icon">📧</span>
               <input 
                 class="auth-input" 
-                type="email" 
+                :type="instructorLoginMode || adminLoginMode ? 'email' : 'text'"
                 name="email"
                 autocomplete="username" 
                 required
                 :disabled="authSubmitting"
                 v-model="authForm.email" 
-                placeholder="you@example.com"
+                :placeholder="instructorLoginMode || adminLoginMode ? 'you@example.com' : '2023-98780 or name@dnsc.edu.ph'"
               />
             </div>
           </label>
@@ -800,14 +800,14 @@
             <span>STUDENT ID</span>
             <div class="input-wrapper">
               <span class="input-icon">🆔</span>
-              <input class="auth-input" type="text" v-model="signupForm.studentId" placeholder="e.g., STU-2026-001" required />
+              <input class="auth-input" type="text" v-model="signupForm.studentId" maxlength="64" placeholder="e.g. 2023-98780" required />
             </div>
           </label>
           <label class="auth-field">
             <span>FULL NAME</span>
             <div class="input-wrapper">
               <span class="input-icon">👤</span>
-              <input class="auth-input" type="text" v-model="signupForm.name" placeholder="Full name" required />
+              <input class="auth-input" type="text" v-model="signupForm.name" maxlength="150" placeholder="First name, middle initial, surname" required />
             </div>
           </label>
           <label class="auth-field">
@@ -852,7 +852,7 @@
           :send-on-open="studentFirebaseSession.sendOnOpen" :send-email="sendStudentVerification"
           :check-verification="checkStudentVerification" @back="switchAuthMode('signin')" />
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
-          :token="accountEmailToken" :initial-email="authForm.email" @back="switchAuthMode('signin')" @request-new="switchAuthMode"
+          :token="accountEmailToken" :initial-email="authForm.email.includes('@') ? authForm.email : ''" @back="switchAuthMode('signin')" @request-new="switchAuthMode"
           @instructor-verified="authForm.email = $event" />
 
         <div v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode" class="auth-mode-switch">
@@ -948,7 +948,7 @@
             </h1>
             <p class="instructor-header-subtitle">
               <span v-if="instructorTab === 'overview'">Track your students and mission progress at a glance.</span>
-              <span v-else-if="instructorTab === 'students'">Manage student accounts, review progress, and approve signups.</span>
+              <span v-else-if="instructorTab === 'students'">Upload a class list, enroll individual students and review progress.</span>
               <span v-else-if="instructorTab === 'quizzes'">Create and manage quizzes for mission assessments.</span>
               <span v-else-if="instructorTab === 'leaderboards'">View student rankings by performance and track class progress.</span>
               <span v-else-if="instructorTab === 'materials'">Manage syllabus documents and learning modules for your class.</span>
@@ -1043,7 +1043,7 @@
           </div>
           <div v-if="studentManagementError" class="overview-error student-management-error" role="alert"><span>{{ studentManagementError }}</span><button type="button" class="overview-action" @click="fetchStudentManagement">Try again</button></div>
           <p v-if="studentManagementLoading && !studentManagement" class="overview-empty" role="status">Loading student records...</p>
-          <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Approved students will appear here.</p>
+          <p v-else-if="studentManagement && !managedStudents.length" class="overview-empty">No enrolled students yet. Students appear here after enrollment.</p>
           <p v-else-if="studentManagement && !filteredManagedStudents.length" class="overview-empty">No students match your search or status filter.</p>
           <div v-else-if="studentManagement" class="instructor-table-wrap student-management-table-wrap">
             <table class="instructor-table student-management-table" aria-label="Class list">

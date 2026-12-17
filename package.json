@@ -44,6 +44,7 @@
     "cannon": "github:schteppe/cannon.js",
     "chart.js": "^4.5.1",
     "dat.gui": "^0.7.9",
+    "fflate": "^0.8.3",
     "firebase": "^12.16.0",
     "geotiff": "^3.0.5",
     "mersenne-twister": "^1.1.0",
