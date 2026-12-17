@@ -13,6 +13,13 @@ export function needsRegistrationLink(student) {
 export const hasVerifiedEmail = student => !needsRegistrationLink(student) &&
   Boolean(student.emailVerifiedAt || student.firebaseEmailVerifiedAt);
 
+export const hasConfirmedRegistration = student => Boolean(
+  student.firebaseUid && student.firebaseEmailVerifiedAt && hasVerifiedEmail(student));
+
+// Modern registrations need an explicit subject. Older class rosters use only the instructor.
+export const needsSubjectEnrollment = student => student.status === 'pending' ||
+  Boolean(student.firebaseEmailVerifiedAt && (!student.enrolledSyllabusId || !(student.instructorid || student.instructorId)));
+
 // Show the registered address for unassigned students and the instructor's own class.
 export async function searchStudentDirectory(db, term, instructorId) {
   const key = term.toLowerCase();
@@ -45,7 +52,7 @@ export async function searchStudentDirectory(db, term, instructorId) {
     ]);
     const verified = hasVerifiedEmail(profile);
     const disabled = ['inactive', 'rejected'].includes(profile.status);
-    const enrolled = Boolean(owner && (!profile.status || profile.status === 'active'));
+    const enrolled = Boolean(owner && !needsSubjectEnrollment(profile) && (!profile.status || profile.status === 'active'));
     return {
       id, name, studentId, verified, enrolled, disabled,
       ...((!owner || owner === instructorId) && profile.email && { email: profile.email }),

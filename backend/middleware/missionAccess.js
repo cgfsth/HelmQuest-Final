@@ -3,24 +3,35 @@ import { verifySession } from '../services/authSession.js';
 import { canViewMission, canManageMission } from '../../shared/missionAccess.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
 import { allowedAccountLogin } from '../services/accountSecurity.js';
+import { hasConfirmedRegistration, needsSubjectEnrollment } from '../services/studentClassList.js';
 
-export async function requireMissionUser(req, res, next) {
+export async function requireAccountUser(req, res, next) {
   const session = verifySession(req.headers.authorization?.replace(/^Bearer\s+/i, ''));
-  if (!session) return res.status(401).json({ error: 'Unauthorized', message: 'Please sign in to access missions.' });
+  if (!session) return res.status(401).json({ error: 'Unauthorized', message: 'Please sign in again.' });
   try {
     const collection = session.role === 'student' ? 'students' : 'instructor';
     const doc = await db.collection(collection).doc(session.id).get();
     const demo = Object.values(DEMO_USERS).find(user => user.id === session.id && user.role === session.role);
     const profile = doc.exists ? doc.data() : demo;
-    if (!profile || !allowedAccountLogin(profile) || (profile.status && profile.status !== 'active') ||
+    const pending = session.role === 'student' && profile?.status === 'pending' && hasConfirmedRegistration(profile);
+    if (!profile || !allowedAccountLogin(profile) || (profile.status && profile.status !== 'active' && !pending) ||
         (session.role === 'admin' && !demo && profile.role !== 'admin')) {
-      return res.status(403).json({ error: 'Forbidden', message: 'This account cannot access missions.' });
+      return res.status(403).json({ error: 'Forbidden', message: 'This account is unavailable.' });
     }
     req.missionUser = { ...profile, id: session.id, role: session.role };
     next();
   } catch (error) {
-    res.status(500).json({ error: 'Server Error', message: 'Unable to verify mission access.' });
+    res.status(500).json({ error: 'Server Error', message: 'Unable to verify account access.' });
   }
+}
+
+export function requireMissionUser(req, res, next) {
+  return requireAccountUser(req, res, () => {
+    if (req.missionUser.role === 'student' && needsSubjectEnrollment(req.missionUser)) {
+      return res.status(403).json({ message: 'Subject enrollment is required to access training.' });
+    }
+    next();
+  });
 }
 
 export function requireMissionInstructor(req, res, next) {

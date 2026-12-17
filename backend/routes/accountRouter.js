@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import { verifyFirstPasswordToken, verifySession } from '../services/authSession.js';
 import { DEMO_USERS } from '../../shared/demoAccounts.js';
 import { createAccountEmailFlows, emailFailure } from '../services/accountEmailFlows.js';
+import { hasConfirmedRegistration } from '../services/studentClassList.js';
 import { accountCollection, allowedAccountLogin, findAccountByEmail, limitAccountAttempts, normalizeAccountEmail,
   validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
 
@@ -124,7 +125,9 @@ export function createAccountRouter({ db, now = Date.now, send }) {
       const snapshot = await ref.get();
       const profile = snapshot.exists ? snapshot.data() : null;
       const allowed = value => value && allowedAccountLogin(value) &&
-        (session.role === 'student' ? value.status === 'active' : !value.status || value.status === 'active') &&
+        (session.role === 'student'
+          ? value.status === 'active' || (value.status === 'pending' && hasConfirmedRegistration(value))
+          : !value.status || value.status === 'active') &&
         (!value.role || value.role === session.role);
       if (!allowed(profile)) return res.status(403).json({ message: 'This account cannot change its password. Contact your instructor or administrator.' });
       if (typeof profile.password !== 'string' || !await bcrypt.compare(currentPassword, profile.password)) {

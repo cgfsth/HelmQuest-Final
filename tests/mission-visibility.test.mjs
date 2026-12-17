@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { ref } from 'vue';
 import { canViewMission, missionOwner } from '../shared/missionAccess.js';
 import { getCourseSettings } from '../src/helpers/courseSettings.js';
+import { LESSON_ALIGNMENT_VERSION } from '../shared/lessonAlignment.js';
 import { loginInstructor, loginStudent, getAllMissions, clearSession } from '../src/api/firebaseApi.js';
 
 const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -14,11 +15,11 @@ const mb = { id: 'mb', instructorId: 'b', mission_title: 'Class B' };
 
 function page(api, viewer = { id: 'a' }, role = 'instructor') {
   const dependencies = {
-    currentUser: ref(viewer), userRole: ref(role), isAuthenticated: ref(true),
+    currentUser: ref(viewer), userRole: ref(role), isAuthenticated: ref(true), isStudentPending: ref(viewer.status === 'pending'),
     trainingModules: ref([ma, mb, { id: 'unknown' }]),
     missionCatalogLoading: ref(false), missionCatalogError: ref(''),
     progressData: ref({ courseSettings: { customMissions: [ma, mb, { id: 'unknown' }], moduleOrder: ['ma', 'mb', 'unknown'] } }),
-    window: { firebaseApi: api }, canViewMission, missionOwner, getCourseSettings,
+    window: { firebaseApi: api }, canViewMission, missionOwner, getCourseSettings, LESSON_ALIGNMENT_VERSION,
     ensureMissionBuoySteps() {}, saveProgress() {}, levelCreator: ref({}),
     console: { log() {}, warn() {}, error() {} }
   };
@@ -26,6 +27,15 @@ function page(api, viewer = { id: 'a' }, role = 'instructor') {
     return { applySavedLevelCreator, loadMissionDatesFromFirestore };`)(...Object.values(dependencies));
   return { ...dependencies, ...functions };
 }
+
+test('a pending student cannot fetch a mission catalog or retain another student’s missions', async () => {
+  const view = page({ getAllMissions: () => assert.fail('catalog request before enrollment') }, { id: 'new', status: 'pending', instructorid: 'a' }, 'student');
+  view.applySavedLevelCreator();
+  assert.deepEqual(view.trainingModules.value, []);
+  await view.loadMissionDatesFromFirestore();
+  assert.deepEqual(view.trainingModules.value, []);
+  assert.equal(view.missionCatalogError.value, '');
+});
 
 test('restoring browser missions shows only the current instructor\'s missions or their assigned student\'s missions', () => {
   for (const [viewer, role, expected] of [

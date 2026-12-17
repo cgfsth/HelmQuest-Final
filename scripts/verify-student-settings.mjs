@@ -25,7 +25,7 @@ fixture.app.post('/auth/demo-login', (req, res) => res.json({ sessionToken: issu
 const apiServer = await new Promise(resolve => { const server = fixture.app.listen(0, '127.0.0.1', () => resolve(server)); });
 const apiOrigin = `http://127.0.0.1:${apiServer.address().port}`;
 const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const start = source.indexOf('<div v-else class="missions-hub missions-hub--with-sidebar student-hub-shell"');
+const start = source.indexOf('<div class="missions-hub missions-hub--with-sidebar student-hub-shell"');
 const end = source.indexOf('<LearningMaterials v-if="hubTab', start);
 const settingsStart = source.indexOf('<StudentSettings v-if="hubTab', end);
 const settingsEnd = source.indexOf('/>', settingsStart) + 2;

@@ -784,6 +784,8 @@
               </button>
             </div>
           </label>
+          <button v-if="!adminLoginMode" type="button" class="auth-recovery-link"
+            :disabled="authSubmitting" @click="switchAuthMode('forgot')">Forgot password?</button>
           <button type="submit" class="auth-signin-btn" :disabled="authSubmitting"
             :class="{ 'instructor-signin': instructorLoginMode || adminLoginMode }">
             {{ authSubmitting ? 'Signing in…' : (instructorLoginMode || adminLoginMode) ? '→ UNLOCK CONSOLE COCKPIT' : 'SIGN IN' }}
@@ -852,19 +854,17 @@
         <AuthEmailFlow v-else :key="authMode" :mode="authMode" :role="instructorLoginMode ? 'instructor' : 'student'"
           :token="accountEmailToken" :initial-email="authForm.email" @back="switchAuthMode('signin')" @request-new="switchAuthMode" />
 
-        <div v-if="authMode === 'signin' || authMode === 'signup'" class="auth-mode-switch">
-          <button v-if="authMode === 'signin' && !adminLoginMode" type="button" class="auth-mode-link"
-            :disabled="authSubmitting" @click="switchAuthMode('forgot')">Forgot password?</button>
-          <template v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode">
-            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signup')">
-              No account? <strong>Sign up as student</strong>
-            </button>
-          </template>
-          <template v-if="authMode === 'signup'">
-            <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signin')">
-              Already have an account? <strong>Sign in</strong>
-            </button>
-          </template>
+        <div v-if="authMode === 'signin' && !instructorLoginMode && !adminLoginMode" class="auth-mode-switch">
+          <span>New to HelmQuest?</span>
+          <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signup')">
+            Create student account
+          </button>
+        </div>
+        <div v-else-if="authMode === 'signup'" class="auth-mode-switch">
+          <span>Already have an account?</span>
+          <button type="button" class="auth-mode-link" :disabled="authSubmitting" @click="switchAuthMode('signin')">
+            Sign in
+          </button>
         </div>
 
         <button type="button" class="auth-guest-link" :disabled="authSubmitting" @click="leaveAuthScreen">
@@ -1353,25 +1353,7 @@
       class="scene-overlay dashboard-overlay student-dashboard-overlay"
       :class="{ 'student-dashboard-overlay--menu-open': studentCompactLayout && studentMenuOpen }">
       
-      <!-- Pending Approval Message -->
-      <div v-if="isStudentPending" class="pending-approval-overlay">
-        <div class="pending-approval-card">
-          <div class="pending-approval-icon">⏳</div>
-          <h2 class="pending-approval-title">Enrollment Pending</h2>
-          <p class="pending-approval-message">
-            Give your instructor your student ID and registered email to enroll in a subject.
-          </p>
-          <p class="pending-approval-note">
-            Sign in again after your instructor enrolls you.
-          </p>
-          <button type="button" class="pending-approval-logout-btn" @click="signOut">
-            ⎋ Log out
-          </button>
-        </div>
-      </div>
-      
-      <!-- Main Dashboard (only shown if not pending) -->
-      <div v-else class="missions-hub missions-hub--with-sidebar student-hub-shell"
+      <div class="missions-hub missions-hub--with-sidebar student-hub-shell"
         :class="{ 'student-hub--menu-open': studentMenuOpen }" :inert="tutorialVisible">
         <button v-if="studentCompactLayout && studentMenuOpen" type="button"
           class="student-menu-backdrop" tabindex="-1" aria-label="Close navigation menu" @click="closeStudentMenu()"></button>
@@ -1416,7 +1398,7 @@
             >
               <span class="hub-nav-icon">📊</span> Overview
             </button>
-            <button
+            <button v-if="!isStudentPending"
               type="button"
               class="hub-nav-item"
               :class="{ 'hub-nav-item--active': hubTab === 'certificates' }"
@@ -1424,7 +1406,7 @@
             >
               <span class="hub-nav-icon">🎖️</span> Training Records
             </button>
-            <button
+            <button v-if="!isStudentPending"
               type="button"
               class="hub-nav-item"
               :class="{ 'hub-nav-item--active': hubTab === 'leaderboards' }"
@@ -1432,7 +1414,7 @@
             >
               <span class="hub-nav-icon">🏆</span> Leaderboards
             </button>
-            <button type="button" class="hub-nav-item" :class="{ 'hub-nav-item--active': hubTab === 'materials' }" @click="selectHubTab('materials'); closeStudentMenu()">
+            <button v-if="!isStudentPending" type="button" class="hub-nav-item" :class="{ 'hub-nav-item--active': hubTab === 'materials' }" @click="selectHubTab('materials'); closeStudentMenu()">
               <BookOpen :size="20" class="hub-nav-icon" aria-hidden="true" /> Syllabus &amp; Lessons
             </button>
           </nav>
@@ -1466,7 +1448,7 @@
             <p v-if="hubTab === 'overview'" class="missions-hub-welcome">
               Welcome, {{ demoStudent.name }} · {{ demoStudent.rank }} · {{ demoStudent.xp }} XP
             </p>
-            <p class="missions-hub-note">
+            <p v-if="!isStudentPending || hubTab === 'settings'" class="missions-hub-note">
               <template v-if="hubTab === 'overview'">
                 {{ demoStudent.completed }} of {{ navigationMissions.length }} missions passed
                 · {{ demoStudent.badgesEarned }}/{{ demoStudent.badgesTotal }} badges
@@ -1492,7 +1474,10 @@
 
         <StudentSettings v-if="hubTab === 'settings'" :key="currentUser.id" :current-user="currentUser" :student-id="studentProfileExtras.studentId" :rank="demoStudent.rank" v-model:preferences="studentPreferences" :storage-notice="preferencesStorageNotice" @reset-preferences="resetStudentPreferences" />
 
-        <section v-show="hubTab === 'overview'" class="motivation-panel" id="hub-badges" aria-label="Your progress and rewards">
+        <StudentEnrollmentStatus v-if="isStudentPending && hubTab === 'overview'" :key="currentUser.id"
+          :student="currentUser" @enrolled="applyStudentEnrollment" />
+
+        <section v-show="hubTab === 'overview'" v-if="!isStudentPending" class="motivation-panel" id="hub-badges" aria-label="Your progress and rewards">
           <!-- Student Profile Card - Horizontal Layout -->
           <div class="student-profile-card student-profile-card--horizontal">
             <div class="student-profile-left">
@@ -1589,7 +1574,7 @@
         </section>
 
         <!-- Training Records tab -->
-        <section v-show="hubTab === 'certificates'" class="motivation-panel" aria-label="Your training records">
+        <section v-if="!isStudentPending" v-show="hubTab === 'certificates'" class="motivation-panel" aria-label="Your training records">
           <div class="motivation-rewards-row motivation-rewards-row--full">
             <div class="motivation-block">
               <h2 class="motivation-block-title">
@@ -1717,7 +1702,7 @@
         </section>
 
         <!-- Leaderboards Section -->
-        <section v-show="hubTab === 'leaderboards'" class="leaderboards-section" id="hub-leaderboards">
+        <section v-if="!isStudentPending" v-show="hubTab === 'leaderboards'" class="leaderboards-section" id="hub-leaderboards">
           <!-- Leaderboard Tabs -->
           <div class="leaderboard-tabs">
             <button 
@@ -1811,7 +1796,7 @@
         </div>
         <!-- /.missions-main -->
       </div>
-      <!-- /.missions-hub (v-else) -->
+      <!-- /.missions-hub -->
     </div>
     <!-- /scene-overlay dashboard-overlay -->
 
@@ -3398,6 +3383,7 @@ import { useLeaderboard } from './helpers/useLeaderboard.js';
 import NotificationInbox from './components/NotificationInbox.vue';
 import AuthEmailFlow from './components/AuthEmailFlow.vue';
 import StudentEmailVerification from './components/StudentEmailVerification.vue';
+import StudentEnrollmentStatus from './components/StudentEnrollmentStatus.vue';
 import InstructorEnrollment from './components/InstructorEnrollment.vue';
 import InstructorAnalytics from './components/InstructorAnalytics.vue';
 import { API_BASE_URL } from './api/firebaseApi.js';
@@ -4446,6 +4432,10 @@ async function submitCourseQuizSession() {
 }
 
 function selectHubTab(tab) {
+  if (isStudentPending.value) {
+    hubTab.value = tab === 'settings' ? 'settings' : 'overview';
+    return;
+  }
   hubTab.value = ['missions', 'quizzes'].includes(tab) ? 'materials' : tab;
   if (hubTab.value === 'materials') { loadMissionDatesFromFirestore(); fetchStudentTrainingRecords(); }
   
@@ -5557,12 +5547,16 @@ const pendingStudentSignups = computed(() => {
   return studentManagement.value?.students.filter(student => student.status === 'pending') ?? pendingStudentsFromFirestore.value;
 });
 
-/**
- * Check if current student has pending status
- */
-const isStudentPending = computed(() => {
-  return currentUser.value?.status === 'pending';
-});
+const isStudentPending = computed(() => userRole.value === 'student' &&
+  (currentUser.value?.status === 'pending' || currentUser.value?.enrollmentPending === true));
+
+function applyStudentEnrollment(assignment) {
+  if (!isStudentPending.value || !assignment.enrolled || !assignment.enrolledSyllabusId || !assignment.instructorid) return;
+  currentUser.value = { ...currentUser.value, status: 'active', enrollmentPending: false,
+    instructorid: assignment.instructorid, enrolledSyllabusId: assignment.enrolledSyllabusId };
+  courseNavigation.value = { studentId: currentUser.value.id, syllabusId: assignment.enrolledSyllabusId, lessonId: '' };
+  selectHubTab('materials');
+}
 
 /**
  * Detailed student records for the instructor's "Student Records" tab.
@@ -11081,7 +11075,7 @@ let missionCatalogRequest = 0;
 async function loadMissionDatesFromFirestore() {
   const viewer = { ...currentUser.value, role: userRole.value };
   const request = ++missionCatalogRequest;
-  if (!isAuthenticated.value || !viewer.id) {
+  if (!isAuthenticated.value || !viewer.id || isStudentPending.value) {
     trainingModules.value = [];
     missionCatalogLoading.value = false; missionCatalogError.value = '';
     return;
@@ -11237,7 +11231,7 @@ function formatMissionDate(dateString) {
  */
 async function fetchStudentTrainingRecords() {
   const studentId = currentUser.value?.id;
-  if (!studentId || userRole.value !== 'student') return;
+  if (!studentId || userRole.value !== 'student' || isStudentPending.value) return;
 
   const request = ++trainingRecordsRequest;
   loadingTrainingRecords.value = true;
@@ -12970,6 +12964,7 @@ async function checkStudentVerification() {
     studentId: studentData.studentId,
     instructorid: studentData.instructorid || studentData.instructorId,
     enrolledSyllabusId: studentData.enrolledSyllabusId,
+    enrollmentPending: studentData.enrollmentPending,
     role: 'student',
     status: studentData.status,
     xp: studentTotalXp(studentData),
@@ -13150,6 +13145,7 @@ async function proceedWithAuthentication(user) {
       studentId: user.studentId,
       instructorid: user.instructorid || user.instructorId,
       enrolledSyllabusId: user.enrolledSyllabusId,
+      enrollmentPending: user.enrollmentPending,
       status: user.status,
       xp: user.xp,
       total_xp: user.total_xp,
@@ -13185,8 +13181,8 @@ async function proceedWithAuthentication(user) {
     // Navigate to appropriate dashboard
     goToScreen('dashboard');
     
-    // Show welcome achievement for new students
-    if (user.role === 'student') {
+    // Wait for enrollment before showing training achievements.
+    if (user.role === 'student' && user.status !== 'pending' && !user.enrollmentPending) {
       try {
         if (!localStorage.getItem(WELCOME_ACHIEVEMENT_KEY)) {
           localStorage.setItem(WELCOME_ACHIEVEMENT_KEY, '1');
@@ -16259,7 +16255,7 @@ watch(activeScreen, (screen, previousScreen) => {
     refreshInstructorProgress();
   }
 
-  if (screen === 'dashboard' && userRole.value === 'student') {
+  if (screen === 'dashboard' && userRole.value === 'student' && !isStudentPending.value) {
     progressData.value = loadProgress();
     // Sync missions from Firestore to remove deleted missions from localStorage
     loadMissionDatesFromFirestore();
@@ -17201,9 +17197,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 24px;
-  overflow: hidden;
-  height: 100vh;
+  padding: clamp(12px, 3vw, 24px);
+  overflow: auto;
+  height: 100%;
 }
 
 .dashboard-overlay {
@@ -17756,15 +17752,18 @@ onUnmounted(() => {
 }
 
 .auth-shell {
-  width: min(420px, 90vw);
-  max-height: 80vh;
+  box-sizing: border-box;
+  width: min(470px, 100%);
+  max-height: 100%;
+  min-width: 0;
   overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   background: rgba(15, 23, 42, 0.98);
   border: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 16px;
-  padding: 28px 24px;
+  padding: 26px clamp(16px, 5vw, 28px) 16px;
   box-shadow: 0 15px 50px rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(25px);
 }
@@ -17817,11 +17816,13 @@ onUnmounted(() => {
 
 .auth-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
 .auth-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
 }
 
@@ -18035,6 +18036,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   text-align: center;
 }
 
+.auth-recovery-link:disabled,
 .auth-mode-link:disabled,
 .auth-guest-link:disabled,
 .password-toggle-btn:disabled {
@@ -18068,11 +18070,11 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 }
 
 .auth-guest-link {
-  margin-top: 16px;
+  margin-top: 10px;
   padding: 10px;
   border: none;
   background: transparent;
-  color: #64748b;
+  color: #94a3b8;
   font-size: 0.76rem;
   cursor: pointer;
   text-decoration: none;
@@ -21233,30 +21235,74 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   background: rgba(239, 68, 68, 0.24);
 }
 
-/* Auth signup */
+/* Keep password recovery with the credentials and registration below sign-in. */
+.auth-recovery-link {
+  justify-self: end;
+  margin: -10px 0 -6px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  font: 500 .85rem/1.4 'Outfit', sans-serif;
+  color: #93c5fd;
+  cursor: pointer;
+}
+
+.auth-recovery-link:enabled:hover {
+  color: #bfdbfe;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .auth-mode-switch {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px 6px;
-  margin-top: 16px;
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  font: 400 .85rem/1.4 'Outfit', sans-serif;
+  color: #aabbd0;
   text-align: center;
 }
 
+.auth-mode-switch > span {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.auth-mode-switch > span::before,
+.auth-mode-switch > span::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #2b3c56;
+}
+
 .auth-mode-link {
-  background: none;
-  border: none;
-  color: #94a3b8;
-  font-size: 0.85rem;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid #42658f;
+  border-radius: 8px;
+  background: #13243c;
+  color: #bfdbfe;
+  font: 600 .92rem/1.4 'Outfit', sans-serif;
   cursor: pointer;
-  padding: 4px 8px;
 }
-.auth-mode-link strong {
-  color: #38bdf8;
-  margin-left: 4px;
+
+.auth-mode-link:enabled:hover {
+  background: #1b3456;
+  border-color: #60a5fa;
 }
-.auth-mode-link:hover strong {
-  color: #7dd3fc;
+
+.auth-shell button:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+@media (max-height: 720px) {
+  .auth-shell { padding-block: 16px 10px; }
+  .auth-icon-container { margin-bottom: 10px; }
+  .auth-icon { font-size: 32px; padding: 8px; }
+  .auth-tagline { margin-bottom: 16px; }
+  .auth-mode-switch { margin-top: 14px; gap: 8px; }
 }
 
 .auth-success {
@@ -27494,81 +27540,6 @@ kbd.active {
 
 .fade-enter-from, .fade-leave-to {
   opacity: 0;
-}
-
-/* Pending Approval Overlay */
-.pending-approval-overlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-  padding: 2rem;
-}
-
-.pending-approval-card {
-  max-width: 600px;
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 16px;
-  padding: 3rem;
-  text-align: center;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-}
-
-.pending-approval-icon {
-  font-size: 4rem;
-  margin-bottom: 1.5rem;
-  animation: pulse 2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.7; transform: scale(1.05); }
-}
-
-.pending-approval-title {
-  font-size: 2rem;
-  font-weight: 700;
-  color: #fff;
-  margin-bottom: 1rem;
-  letter-spacing: -0.02em;
-}
-
-.pending-approval-message {
-  font-size: 1.1rem;
-  color: rgba(255, 255, 255, 0.9);
-  line-height: 1.6;
-  margin-bottom: 1rem;
-}
-
-.pending-approval-note {
-  font-size: 0.95rem;
-  color: rgba(255, 255, 255, 0.6);
-  margin-bottom: 2rem;
-}
-
-.pending-approval-logout-btn {
-  background: rgba(220, 38, 38, 0.2);
-  color: #fca5a5;
-  border: 1px solid rgba(220, 38, 38, 0.3);
-  padding: 0.75rem 1.5rem;
-  border-radius: 8px;
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.pending-approval-logout-btn:hover {
-  background: rgba(220, 38, 38, 0.3);
-  border-color: rgba(220, 38, 38, 0.5);
-  transform: translateY(-1px);
 }
 
 /* Report Mission Button */

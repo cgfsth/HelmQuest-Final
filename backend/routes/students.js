@@ -6,11 +6,11 @@ import { deriveProgression, studentProgressionFields, studentTotalXp } from '../
 import { loadRankSettings, synchronizeStudentProgression } from '../services/progression.js';
 import { loadStudentTrainingRecord } from '../services/studentTrainingRecords.js';
 import { issueSession, verifyStudentVerificationToken } from '../services/authSession.js';
-import { requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
+import { requireAccountUser, requireMissionUser, requireStudentTrainingAccess } from '../middleware/missionAccess.js';
 
 import { logActivity, writeActivity } from '../services/activity.js';
 import { createNewAccount, limitAccountAttempts, normalizeAccountEmail, validAccountEmail, validAccountPassword } from '../services/accountSecurity.js';
-import { compareStudentRank, hasVerifiedEmail, isEnrollmentCourse, loadClassMembers, normalizeStudentId,
+import { compareStudentRank, hasConfirmedRegistration, hasVerifiedEmail, isEnrollmentCourse, loadClassMembers, needsSubjectEnrollment, normalizeStudentId,
   searchStudentDirectory, validStudentId } from '../services/studentClassList.js';
 import { confirmStudentEmail, hasStudentConfirmation, readStudentForVerification,
   sendStudentConfirmation, startStudentVerification } from '../services/studentFirebaseAuth.js';
@@ -531,7 +531,18 @@ router.post('/send-verification', verificationLimit, requireStudentVerification,
     if (!sent) return res.status(429).json({ message: 'Wait one minute before requesting another email.' });
     res.json({ sent });
   } catch (error) {
-    console.error('Student verification email failed:', error.code || error.name);
+    console.error('Student verification email failed:', error.code || error.name, error.status || '');
+    if (['INVALID_VERIFICATION_URL', 'UNAUTHORIZED_DOMAIN', 'UNAUTHORIZED_CONTINUE_URI', 'INVALID_CONTINUE_URI'].includes(error.code)) {
+      return res.status(503).json({ code: 'VERIFICATION_URL_ERROR',
+        message: 'The verification link is not configured correctly. Please contact the HelmQuest administrator.' });
+    }
+    if (error.status === 429 || ['TOO_MANY_ATTEMPTS_TRY_LATER', 'QUOTA_EXCEEDED'].includes(error.code)) {
+      return res.status(429).json({ code: 'VERIFICATION_LIMIT',
+        message: 'Firebase has temporarily limited verification emails. Wait before requesting another link.' });
+    }
+    if (['INVALID_ID_TOKEN', 'TOKEN_EXPIRED', 'USER_NOT_FOUND'].includes(error.code)) {
+      return res.status(401).json({ message: 'Your session expired. Sign in again to request a new email.' });
+    }
     res.status(503).json({ message: 'Unable to send the verification email. Please try again.' });
   }
 });
@@ -544,20 +555,31 @@ router.post('/session', verificationLimit, requireStudentVerification, async (re
         code: 'EMAIL_NOT_VERIFIED', message: 'Email not confirmed yet. Open the latest email link, select Continue, then Confirm email in HelmQuest.'
       });
     }
-    if (profile.status !== 'active') {
-      return res.status(403).json(profile.status === 'pending'
-        ? { code: 'ENROLLMENT_PENDING', message: 'Email verified. Give your instructor your student ID and registered email so they can enroll you in a subject. Sign in again after enrollment.' }
-        : { message: 'Account disabled. Contact your instructor.' });
+    if (!['active', 'pending'].includes(profile.status)) {
+      return res.status(403).json({ message: 'Account disabled. Contact your instructor.' });
     }
     const settings = await loadRankSettings();
     await logActivity(db, { actor: enrollmentActor(proof.id, profile.name), module: 'Accounts',
       action: 'Sign in', description: 'Signed in to HelmQuest.' });
     res.json({ sessionToken: issueSession(proof.id, 'student'), rankSettings: settings,
-      student: publicStudent({ ...profile, ...studentProgressionFields(profile, settings), id: proof.id }) });
+      student: publicStudent({ ...profile, ...studentProgressionFields(profile, settings), id: proof.id,
+        enrollmentPending: needsSubjectEnrollment(profile) }) });
   } catch (error) {
     console.error('Firebase student session failed:', error.code || error.name);
     res.status(503).json({ message: 'Unable to verify your email. Please try again.' });
   }
+});
+
+// A signed-in student can recheck their own assignment without access to the course catalog.
+router.get('/me/enrollment', requireAccountUser, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const profile = req.missionUser;
+  if (profile.role !== 'student' || !hasConfirmedRegistration(profile)) {
+    return res.status(403).json({ message: 'A verified student account is required.' });
+  }
+  if (profile.status !== 'active' || needsSubjectEnrollment(profile)) return res.json({ enrolled: false });
+  res.json({ enrolled: true, instructorid: profile.instructorid || profile.instructorId,
+    enrolledSyllabusId: profile.enrolledSyllabusId });
 });
 
 // Compatibility endpoints use the same saved records as instructor Student Management.

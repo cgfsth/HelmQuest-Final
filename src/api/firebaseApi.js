@@ -434,11 +434,15 @@ export async function finishStudentLogin(idToken, verificationToken) {
     body: JSON.stringify({ verificationToken }), timeoutMs: loginTimeoutMs
   });
   if (epoch !== sessionEpoch) throw new DOMException('Session changed.', 'AbortError');
-  if (!response.sessionToken || response.student?.status !== 'active') {
-    throw new Error('Ask your instructor to enroll you using your student ID and registered email.');
+  if (!response.sessionToken || !['pending', 'active'].includes(response.student?.status)) {
+    throw new Error('Unable to sign in. Please try again.');
   }
   sessionToken = response.sessionToken;
   return response;
+}
+
+export function checkMyEnrollment() {
+  return apiFetch('/students/me/enrollment', { cache: 'no-store', timeoutMs: loginTimeoutMs });
 }
 
 /**

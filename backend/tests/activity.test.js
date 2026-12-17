@@ -10,6 +10,7 @@ import { accountLink, EmailDeliveryError, renderAccountEmail } from '../services
 import { runActivityOpeningNotices } from '../services/activityOpeningNotices.js';
 import { createLearningMaterialsService } from '../services/learningMaterials.js';
 import { createStudentFirebaseAuth } from './helpers/studentFirebaseAuth.js';
+import { createMaterialsAccess } from '../middleware/materialsAccess.js';
 
 import { createActivityStore } from './helpers/activityStore.js';
 
@@ -36,13 +37,16 @@ jest.unstable_mockModule('../services/progression.js', () => ({
 const { default: studentRoutes } = await import('../routes/students.js');
 const { default: authRoutes } = await import('../routes/auth.js');
 const { default: adminRoutes } = await import('../routes/admin.js');
-const { requireMissionUser } = await import('../middleware/missionAccess.js');
+const { requireAccountUser, requireMissionUser } = await import('../middleware/missionAccess.js');
 const app = express();
 app.use(express.json());
 app.use('/students', studentRoutes);
+app.get('/materials', createMaterialsAccess({ db }), async (req, res) => {
+  res.json(await createLearningMaterialsService({ db }).list(req.materialsUser));
+});
 app.use('/auth', authRoutes);
 app.use('/admin', adminRoutes);
-app.use('/activity', createActivityRouter({ db, authenticate: requireMissionUser, authorizeAdmin: requireAdmin }));
+app.use('/activity', createActivityRouter({ db, authenticate: requireMissionUser, authenticateAccount: requireAccountUser, authorizeAdmin: requireAdmin }));
 const token = (id, role) => 'Bearer ' + issueSession(id, role);
 const emailToken = mail => new URLSearchParams(new URL(mail.link).hash.slice(1)).get('token');
 const studentSession = (api, challenge, email, claims) => api.post('/students/session')
@@ -147,8 +151,10 @@ test('enrollment sends a live notification, preserves read status, and records a
     await api.put(approval).set('Authorization', teacher).expect(404);
     expect([...records.keys()].filter(key => key.startsWith('notificationInboxes/instructor:'))).toHaveLength(0);
     await followVerificationLink(api, challenge.body, registration.email);
-    const verified = await studentSession(api, challenge.body, registration.email).expect(403);
-    expect(verified.body).toMatchObject({ code: 'ENROLLMENT_PENDING', message: expect.stringContaining('student ID') });
+    const verified = await studentSession(api, challenge.body, registration.email).expect(200);
+    expect(verified.body.student).toMatchObject({ status: 'pending', enrollmentPending: true });
+    expect(verified.body.sessionToken).toBeTruthy();
+    await api.post('/activity/session-ended').set('Authorization', 'Bearer ' + verified.body.sessionToken).expect(200);
     await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
     await api.post('/students/enroll').set('Authorization', other)
       .send({ ...enrollment, syllabusId: 'other-navigation' }).expect(409);
@@ -188,6 +194,45 @@ test('enrollment sends a live notification, preserves read status, and records a
   expect(listeners.size).toBe(0);
 }, 15_000);
 
+test('verification uses the approved live site, reports Firebase failures and lets a failed send retry', async () => {
+  const api = request(app);
+  const email = 'delivery-retry@dnsc.edu.ph';
+  const { body: signup } = await api.post('/students/signup')
+    .send({ email, password: 'example-only', studentId: 'DELIVERY-1', name: 'Test Cadet' }).expect(201);
+  const idToken = firebase.idToken(email, { email_verified: false });
+  const send = () => api.post('/students/send-verification')
+    .set('Authorization', 'Bearer ' + idToken).set('Origin', 'https://untrusted.example')
+    .send({ verificationToken: signup.verificationToken });
+  const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production',
+    ALLOWED_ORIGINS: 'https://untrusted.example', HELMQUEST_PUBLIC_URL: '' });
+  const delivery = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true });
+  try {
+    const missing = await send().expect(503);
+    expect(missing.body.code).toBe('VERIFICATION_URL_ERROR');
+    expect(delivery).not.toHaveBeenCalled();
+    process.env.ALLOWED_ORIGINS = 'http://localhost:5174,https://helmquest-ui.onrender.com';
+    for (const [message, status, code] of [
+      ['UNAUTHORIZED_DOMAIN : check authorized domains', 503, 'VERIFICATION_URL_ERROR'],
+      ['TOO_MANY_ATTEMPTS_TRY_LATER', 429, 'VERIFICATION_LIMIT']
+    ]) {
+      delivery.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ error: { message } }) });
+      const failure = await send().expect(status);
+      expect(failure.body.code).toBe(code);
+      expect(JSON.stringify(failure.body)).not.toContain(idToken);
+    }
+    await send().expect(200);
+    const sent = JSON.parse(delivery.mock.calls.at(-1)[1].body);
+    expect(new URL(sent.continueUrl).origin).toBe('https://helmquest-ui.onrender.com');
+    expect(sent.continueUrl).toContain('#account=verify&role=student&token=');
+    await send().expect(429);
+    expect(delivery).toHaveBeenCalledTimes(3);
+    expect(records.get('students/' + signup.studentId).emailVerifiedAt).toBeNull();
+  } finally {
+    delivery.mockRestore();
+    env.restore();
+  }
+});
+
 test('checking a pre-verified Firebase account cannot confirm a new registration without its emailed link', async () => {
   const api = request(app);
   const email = 'reused-email@dnsc.edu.ph';
@@ -221,8 +266,8 @@ test('checking a pre-verified Firebase account cannot confirm a new registration
   await confirm(linkToken).expect(200);
   await confirm(linkToken).expect(400);
   expect(profile().firebaseEmailVerifiedAt).toBeInstanceOf(Date);
-  const result = await studentSession(api, login, email).expect(403);
-  expect(result.body.code).toBe('ENROLLMENT_PENDING');
+  const result = await studentSession(api, login, email).expect(200);
+  expect(result.body.student.enrollmentPending).toBe(true);
 });
 
 test('a pending registration marked by an old Firebase check must confirm its own link before enrollment', async () => {
@@ -284,7 +329,7 @@ test('all instructors can find students and see verification and assignment, wit
   const denied = await api.post('/students/enroll').set('Authorization', teacher).send({ ...enrollment, verified: true }).expect(409);
   expect(denied.body.code).toBe('EMAIL_NOT_VERIFIED');
   await followVerificationLink(api, signup.body, registration.email);
-  await studentSession(api, signup.body, registration.email).expect(403);
+  await studentSession(api, signup.body, registration.email).expect(200);
   const found = await find(teacher, ' srch-31 ').expect(200);
   expect(found.body.students[0]).toMatchObject({ email: registration.email, verified: true, canEnroll: true, enrolled: false });
   await api.post('/students/enroll').set('Authorization', teacher).send({ ...enrollment, accountId: 'wrong' }).expect(409);
@@ -321,9 +366,24 @@ test('an instructor can enroll a verified student who registered first, with acc
   const signup = await api.post('/students/signup').send({ ...student, instructorId: 'other' }).expect(201);
   const accountId = signup.body.studentId;
   await followVerificationLink(api, signup.body, student.email);
-  const pending = await studentSession(api, signup.body, student.email).expect(403);
-  expect(pending.body.code).toBe('ENROLLMENT_PENDING');
-  expect(pending.body).not.toHaveProperty('sessionToken');
+  const pending = await studentSession(api, signup.body, student.email).expect(200);
+  expect(pending.body.student).toMatchObject({ id: accountId, status: 'pending', enrollmentPending: true });
+  expect(pending.body.student).not.toHaveProperty('password');
+  const session = 'Bearer ' + pending.body.sessionToken;
+  const check = () => api.get('/students/me/enrollment').set('Authorization', session);
+  await api.get('/students/me/enrollment').expect(401);
+  await api.get('/students/me/enrollment').set('Authorization', teacher).expect(403);
+  expect((await check().expect(200)).body).toEqual({ enrolled: false });
+  await api.get('/students/' + accountId).set('Authorization', session).expect(403);
+  await api.get('/materials').set('Authorization', session).expect(403);
+  const profile = records.get('students/' + accountId);
+  records.set('students/' + accountId, { ...profile, status: 'active', instructorid: 'teacher' });
+  await api.get('/materials').set('Authorization', session).expect(403);
+  expect((await check().expect(200)).body).toEqual({ enrolled: false });
+  records.set('students/' + accountId, { ...profile, status: 'inactive' });
+  await check().expect(403);
+  await studentSession(api, signup.body, student.email).expect(403);
+  records.set('students/' + accountId, profile);
   expect(records.get('students/' + accountId)).not.toHaveProperty('instructorid');
 
   const enrollment = { email: student.email, studentId: student.studentId, syllabusId: 'seamanship-demo' };
@@ -332,7 +392,13 @@ test('an instructor can enroll a verified student who registered first, with acc
   await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
   await api.post('/students/enroll').set('Authorization', teacher).send(enrollment).expect(200);
 
+  expect((await check().expect(200)).body).toEqual({
+    enrolled: true, instructorid: 'teacher', enrolledSyllabusId: 'seamanship-demo'
+  });
+  const assigned = await api.get('/materials').set('Authorization', session).expect(200);
+  expect(assigned.body.syllabi.map(course => course.id)).toEqual(['seamanship-demo']);
   const login = await studentSession(api, signup.body, student.email).expect(200);
+  expect(login.body.student.enrollmentPending).toBe(false);
   expect(login.body.sessionToken).toBeTruthy();
   const user = { ...login.body.student, role: 'student' };
   expect(user).toMatchObject({ status: 'active', instructorid: 'teacher', enrolledSyllabusId: 'seamanship-demo' });

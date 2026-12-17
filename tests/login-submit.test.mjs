@@ -66,8 +66,7 @@ function login({ role = 'student', api, proceed, FormData } = {}) {
     proceedWithAuthentication: async user => { users.push(user); await proceed?.(user); },
     clearStudentFirebaseSession() {},
     async beginStudentVerification({ student }) {
-      if (student.status === 'pending') throw new Error('Wait for your instructor to approve your enrollment.');
-      if (student.status !== 'active') throw new Error('Account disabled. Contact your instructor.');
+      if (!['pending', 'active'].includes(student.status)) throw new Error('Account disabled. Contact your instructor.');
       await dependencies.proceedWithAuthentication({ ...student, role: 'student' });
     },
     firebaseApi: {
@@ -194,13 +193,17 @@ test('Enter requests the native validated submit; held keys, IME, eye button and
   assert.equal(submitted, 1);
 });
 
-test('approval and account-status checks still prevent restricted logins and release the submit lock', async () => {
-  for (const status of ['pending', 'inactive', 'rejected']) {
+test('verified pending students sign in while disabled accounts are still blocked', async () => {
+  const pending = login({ api: async () => ({ student: { id: 's1', status: 'pending', enrollmentPending: true } }) });
+  await pending.mockAuthenticate();
+  assert.equal(pending.users[0].enrollmentPending, true);
+  assert.equal(pending.authError.value, '');
+  for (const status of ['inactive', 'rejected']) {
     const view = login({ api: async () => ({ student: { id: 's1', status } }) });
     await view.mockAuthenticate();
     assert.equal(view.users.length, 0);
     assert.equal(view.authSubmitting.value, false);
-    assert.match(view.authError.value, status === 'pending' ? /approve your enrollment/ : /disabled/);
+    assert.match(view.authError.value, /disabled/);
   }
   const instructor = login({ role: 'instructor', api: async () => ({ instructor: { status: 'inactive' } }) });
   await instructor.mockAuthenticate();
@@ -264,11 +267,11 @@ test('checking student verification refreshes the token and requires a server-ap
     }),
     firebaseApi: { finishStudentLogin: async (...args) => {
       calls.push(['session', ...args]);
-      if (!approved) throw Object.assign(new Error('Awaiting enrollment.'), { code: 'ENROLLMENT_PENDING' });
+      if (!approved) return { student: { id: 'student-id', status: 'pending', enrollmentPending: true } };
       return { student: { id: 'student-id', status: 'active', xp: 12 }, rankSettings: {} };
     } },
     studentTotalXp,
-    proceedWithAuthentication: async user => { calls.push(['dashboard', user.id]); }
+    proceedWithAuthentication: async user => { calls.push(['dashboard', user.id, user.status, user.enrollmentPending]); }
   };
   const check = new Function(...Object.keys(dependencies), `${actualFunction('checkStudentVerification')}; return checkStudentVerification;`)(
     ...Object.values(dependencies)
@@ -276,11 +279,12 @@ test('checking student verification refreshes the token and requires a server-ap
   await assert.rejects(check(), /verification link/);
   assert.deepEqual(calls, [['refresh', 'student-firebase-uid']]);
   idToken = 'refreshed-id-token';
-  await assert.rejects(check(), /Awaiting enrollment/);
-  assert.deepEqual(calls.at(-1), ['session', 'refreshed-id-token', 'test-challenge']);
+  await check();
+  assert.deepEqual(calls.at(-2), ['session', 'refreshed-id-token', 'test-challenge']);
+  assert.deepEqual(calls.at(-1), ['dashboard', 'student-id', 'pending', true]);
   approved = true;
   await check();
-  assert.deepEqual(calls.at(-1), ['dashboard', 'student-id']);
+  assert.deepEqual(calls.at(-1), ['dashboard', 'student-id', 'active', undefined]);
 });
 
 test('the verification button stays on the email step until the server confirms the registration link', async () => {
@@ -290,22 +294,20 @@ test('the verification button stays on the email step until the server confirms 
   const code = component.slice(start, component.indexOf('\n}', start) + 2);
   let confirmed = false;
   const state = {
-    busy: ref(false), checking: ref(false), verified: ref(false), status: ref('Email sent'), error: ref(''),
+    busy: ref(false), checking: ref(false), status: ref('Email sent'), error: ref(''),
     props: { async checkVerification() {
       if (!confirmed) throw Object.assign(new Error('Open the email link.'), { code: 'EMAIL_NOT_VERIFIED' });
-      throw Object.assign(new Error('Email verified.'), { code: 'ENROLLMENT_PENDING' });
     } }
   };
   const check = new Function(...Object.keys(state), code + '\nreturn check;')(...Object.values(state));
   await check();
   await check();
-  assert.equal(state.verified.value, false);
   assert.equal(state.status.value, '');
   assert.equal(state.error.value, 'Open the email link.');
   confirmed = true;
   await check();
-  assert.equal(state.verified.value, true);
-  assert.equal(state.status.value, 'Email verified.');
+  assert.equal(state.checking.value, false);
+  assert.equal(state.status.value, '');
   assert.equal(state.error.value, '');
 });
 

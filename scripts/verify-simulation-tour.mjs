@@ -27,7 +27,7 @@ function actualFunction(name) {
   return app.slice(start, app.indexOf('\n}', start) + 2);
 }
 const handlers = ['openStudentTour','advanceStudentTour','previousStudentTourStep','chooseMissionForTour','restoreStudentTourFocus','closeStudentTour'].map(actualFunction).join('\n');
-const shellStart = app.indexOf('<div v-else class="missions-hub missions-hub--with-sidebar student-hub-shell"');
+const shellStart = app.indexOf('<div class="missions-hub missions-hub--with-sidebar student-hub-shell"');
 const shell = app.slice(shellStart, app.indexOf('<section v-show="hubTab === \'overview\'"', shellStart)).replace('<div v-else ', '<div ');
 const overlay = app.match(/<SimulationTutorial v-if="tutorialVisible"[\s\S]+?\/>/)[0];
 const template = `${overlay}<div v-if="activeScreen==='dashboard'" class="scene-overlay dashboard-overlay student-dashboard-overlay">${shell}

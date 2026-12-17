@@ -1,15 +1,15 @@
 <template>
   <section class="auth-form" :aria-busy="busy">
-    <p v-if="!verified" class="instructions">
+    <p class="instructions">
       Open the latest link sent to <strong>{{ email }}</strong>. Select <strong>Continue</strong>,
       then <strong>Confirm email</strong> in HelmQuest. Return here to check your status.
     </p>
     <p v-if="status" class="auth-success" role="status">{{ status }}</p>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
     <button class="auth-signin-btn" type="button" :disabled="busy" @click="check">
-      {{ checking ? 'Checking…' : verified ? 'Check enrollment' : 'Check verification status' }}
+      {{ checking ? 'Checking…' : 'Check verification status' }}
     </button>
-    <button v-if="!verified" class="auth-mode-link" type="button" :disabled="busy || secondsLeft > 0" @click="send">
+    <button class="auth-mode-link" type="button" :disabled="busy || secondsLeft > 0" @click="send">
       {{ secondsLeft ? `Resend Verification Email (${secondsLeft}s)` : 'Resend Verification Email' }}
     </button>
     <button class="auth-mode-link" type="button" :disabled="busy" @click="$emit('back')">Back to sign in</button>
@@ -34,7 +34,6 @@ const status = ref('');
 const error = ref('');
 const sending = ref(false);
 const checking = ref(false);
-const verified = ref(false);
 const busy = computed(() => sending.value || checking.value);
 const cooldownEnd = ref(0);
 const clock = ref(Date.now());
@@ -52,7 +51,7 @@ function refreshCooldown() {
 
 async function send() {
   refreshCooldown();
-  if (busy.value || secondsLeft.value || verified.value) return;
+  if (busy.value || secondsLeft.value) return;
   sending.value = true;
   status.value = error.value = '';
   try {
@@ -77,13 +76,7 @@ async function check() {
   try {
     await props.checkVerification();
   } catch (failure) {
-    if (failure?.code === 'ENROLLMENT_PENDING') {
-      verified.value = true;
-      status.value = failure.message;
-    } else {
-      if (failure?.code === 'EMAIL_NOT_VERIFIED') verified.value = false;
-      error.value = failure?.message || 'Unable to check email verification. Try again.';
-    }
+    error.value = failure?.message || 'Unable to check email verification. Try again.';
   } finally {
     checking.value = false;
   }

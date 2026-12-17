@@ -94,7 +94,7 @@ export function useSimulationTutorial({ currentUser, isAuthenticated, userRole, 
   const visitProgress = new Map();
   let request = 0, interaction = 0;
   const studentId = computed(() => isAuthenticated.value && userRole.value === 'student'
-    && currentUser.value?.status === 'active' ? currentUser.value.id || null : null);
+    && currentUser.value?.status === 'active' && !currentUser.value.enrollmentPending ? currentUser.value.id || null : null);
 
   function getStorage() {
     return storage === undefined ? globalThis.localStorage : storage;

@@ -24,7 +24,7 @@ import learningMaterialsRoutes from './routes/learningMaterials.js';
 import { createActivityRouter } from './routes/activityRouter.js';
 import { auditMutations } from './services/activity.js';
 import { verifySession } from './services/authSession.js';
-import { requireMissionUser } from './middleware/missionAccess.js';
+import { requireAccountUser, requireMissionUser } from './middleware/missionAccess.js';
 import { requireAdmin } from './middleware/requireAdmin.js';
 import { startActivityOpeningNotices } from './services/activityOpeningNotices.js';
 
@@ -89,16 +89,16 @@ function requireSignedWrite(req, res, next) {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return requireMissionUser(req, res, next);
   next();
 }
-app.use(`${API_PREFIX}/activity`, createActivityRouter({ db, authenticate: requireMissionUser, authorizeAdmin: requireAdmin }));
+app.use(`${API_PREFIX}/activity`, createActivityRouter({ db, authenticate: requireMissionUser, authenticateAccount: requireAccountUser, authorizeAdmin: requireAdmin }));
 app.use(`${API_PREFIX}/auth`, authRoutes);
 app.use(`${API_PREFIX}/students`, studentsRoutes);
 app.use(`${API_PREFIX}/instructors`, instructorsRoutes);
 app.use(`${API_PREFIX}/modules`, modulesRoutes);
 app.use(`${API_PREFIX}/missions`, missionsRoutes);
 app.use(`${API_PREFIX}/attempts`, requireSignedWrite, attemptsRoutes);
-app.use(`${API_PREFIX}/quizzes`, requireSignedWrite, quizzesRoutes);
-app.use(`${API_PREFIX}/quiz-assignments`, requireSignedWrite, quizAssignmentsRoutes); // Quiz assignment linking
-app.use(`${API_PREFIX}/quiz-submissions`, requireSignedWrite, quizzesRoutes); // Training Records - Quiz submissions by student
+app.use(`${API_PREFIX}/quizzes`, requireMissionUser, quizzesRoutes);
+app.use(`${API_PREFIX}/quiz-assignments`, requireMissionUser, quizAssignmentsRoutes);
+app.use(`${API_PREFIX}/quiz-submissions`, requireMissionUser, quizzesRoutes);
 app.use(`${API_PREFIX}/progress`, requireSignedWrite, progressRoutes);
 app.use(`${API_PREFIX}/admin`, adminRoutes);
 app.use(`${API_PREFIX}/mission-scores`, missionScoresRoutes);

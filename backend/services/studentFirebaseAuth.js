@@ -4,7 +4,7 @@ import { issueStudentVerificationToken } from './authSession.js';
 import { accountTime, normalizeAccountEmail, passwordFingerprint } from './accountSecurity.js';
 import { accountLink } from './accountEmailDelivery.js';
 import { writeActivity } from './activity.js';
-import { hasVerifiedEmail, isEnrollmentCourse } from './studentClassList.js';
+import { hasConfirmedRegistration, isEnrollmentCourse } from './studentClassList.js';
 
 export async function startStudentVerification(auth, id, profile) {
   const email = normalizeAccountEmail(profile.email);
@@ -31,7 +31,7 @@ export async function startStudentVerification(auth, id, profile) {
 }
 
 export function hasStudentConfirmation(profile, uid) {
-  return Boolean(profile.firebaseEmailVerifiedAt && profile.firebaseUid === uid && hasVerifiedEmail(profile));
+  return profile.firebaseUid === uid && hasConfirmedRegistration(profile);
 }
 
 function matchesStudent(profile, proof, email) {
@@ -45,6 +45,24 @@ export async function readStudentForVerification(db, proof, email) {
   return matchesStudent(profile, proof, email) ? profile : null;
 }
 
+function verificationUrl(token) {
+  // Never build a link carrying a secret from a request's Origin or Host header.
+  const liveSite = 'https://helmquest-ui.onrender.com';
+  const production = process.env.NODE_ENV === 'production';
+  let base = process.env.HELMQUEST_PUBLIC_URL?.trim();
+  if (production && !base && process.env.ALLOWED_ORIGINS?.split(',').some(origin => origin.trim() === liveSite)) {
+    base = liveSite;
+  }
+  try {
+    if (production && !base) throw new Error();
+    const url = new URL(accountLink({ account: 'verify', role: 'student', token }, base || undefined));
+    if (url.username || url.password || (production && url.protocol !== 'https:')) throw new Error();
+    return url.href;
+  } catch {
+    throw Object.assign(new Error('Check HELMQUEST_PUBLIC_URL.'), { code: 'INVALID_VERIFICATION_URL' });
+  }
+}
+
 // Only Firebase receives the continuation secret. Neither signup nor the status
 // check can supply it, even if this email was already verified in Firebase.
 export async function sendStudentConfirmation(db, proof, email, idToken) {
@@ -52,10 +70,7 @@ export async function sendStudentConfirmation(db, proof, email, idToken) {
   const action = db.collection('accountEmailActions').doc(key);
   const secret = randomBytes(32).toString('base64url');
   const digest = passwordFingerprint(secret);
-  if (process.env.NODE_ENV === 'production' && !process.env.HELMQUEST_PUBLIC_URL) {
-    throw new Error('Missing public URL for verification.');
-  }
-  const continueUrl = accountLink({ account: 'verify', role: 'student', token: key + '.' + secret });
+  const continueUrl = verificationUrl(key + '.' + secret);
   const reserved = await db.runTransaction(async transaction => {
     const previous = (await transaction.get(action)).data();
     const requestedAt = Date.now();
@@ -75,7 +90,8 @@ export async function sendStudentConfirmation(db, proof, email, idToken) {
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
       throw Object.assign(new Error('Firebase email delivery failed.'), {
-        code: failure?.error?.message?.split(' ')[0] || 'firebase/delivery-failed'
+        code: failure?.error?.message?.match(/^[A-Z_]+\b/)?.[0] || 'firebase/delivery-failed',
+        status: response.status
       });
     }
     return true;

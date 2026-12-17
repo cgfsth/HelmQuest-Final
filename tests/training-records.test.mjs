@@ -24,7 +24,7 @@ const mission = { id: 'CUSTOM-custom-mission-1', moduleId: 'custom-mission-1', t
 const module = { id: mission.moduleId, title: mission.title, difficulty: 'Beginner', steps: [], xpReward: 100 };
 
 function page(api) {
-  const dependencies = { ref: Vue.ref, watch: Vue.watch, currentUser: Vue.ref({ id: 'student' }),
+  const dependencies = { ref: Vue.ref, watch: Vue.watch, currentUser: Vue.ref({ id: 'student' }), isStudentPending: Vue.ref(false),
     userRole: Vue.ref('student'), activeScreen: Vue.ref('landing'), window: { firebaseApi: { getStudent: async id => ({ student: { id } }), ...api } },
     restoreSavedMissionResults, uniqueTrainingRecords, studentTotalXp, progressData: Vue.ref({ sessions: [], completedModules: {} }),
     getLatestMissionResult, getMissionsForModule: () => [mission], trainingModules: Vue.ref([module]),
@@ -154,8 +154,13 @@ test('reopening Training Records requests fresh results', () => {
   const hubTab = Vue.ref('overview');
   const start = source.indexOf('function selectHubTab(tab)');
   const end = source.indexOf('function selectInstructorTab(tab)', start);
-  const select = new Function('hubTab', 'fetchStudentTrainingRecords', 'fetchLeaderboardData', 'maybeAutoCollapseSidebar', 'loadMissionDatesFromFirestore',
-    `${source.slice(start, end)} return selectHubTab;`)(hubTab, () => requests++, () => {}, () => {}, () => {});
+  const pending = Vue.ref(true);
+  const select = new Function('hubTab', 'fetchStudentTrainingRecords', 'fetchLeaderboardData', 'maybeAutoCollapseSidebar', 'loadMissionDatesFromFirestore', 'isStudentPending',
+    `${source.slice(start, end)} return selectHubTab;`)(hubTab, () => requests++, () => {}, () => {}, () => {}, pending);
+  select('materials');
+  assert.equal(hubTab.value, 'overview');
+  assert.equal(requests, 0);
+  pending.value = false;
   select('certificates');
   select('overview');
   select('certificates');

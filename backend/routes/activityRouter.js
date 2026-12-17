@@ -7,7 +7,7 @@ const pageSize = 100;
 const dateValue = value => value?.toDate?.() ?? value;
 const record = doc => ({ ...doc.data(), id: doc.id, timestamp: dateValue(doc.data().timestamp) });
 
-export function createActivityRouter({ db, authenticate, authorizeAdmin }) {
+export function createActivityRouter({ db, authenticate, authenticateAccount = authenticate, authorizeAdmin }) {
   const router = express.Router();
   const requireInbox = (req, res, next) => ['student', 'instructor'].includes(req.missionUser.role)
     ? next() : res.status(403).json({ message: 'Notifications are available to students and instructors.' });
@@ -88,7 +88,7 @@ export function createActivityRouter({ db, authenticate, authorizeAdmin }) {
     }
   });
 
-  router.post('/session-ended', authenticate, async (req, res) => {
+  router.post('/session-ended', authenticateAccount, async (req, res) => {
     await logActivity(db, { actor: req.missionUser, module: 'Accounts', action: 'Sign out', description: 'Signed out of HelmQuest.' });
     res.json({ ok: true });
   });

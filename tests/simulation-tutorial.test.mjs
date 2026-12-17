@@ -25,7 +25,10 @@ test('only an authenticated approved student receives onboarding, including a pe
     assert.equal(guide.eligible.value, false);
     guide.next();
     assert.equal(guide.storage.records.size, 0);
+    guide.currentUser.value.enrollmentPending = true;
     guide.currentUser.value.status = 'active';
+    assert.equal(guide.eligible.value, false);
+    guide.currentUser.value.enrollmentPending = false;
     assert.equal(guide.eligible.value, true);
     assert.equal(guide.stepIndex.value, 0);
     guide.userRole.value = 'instructor';
@@ -251,6 +254,7 @@ test('the actual tour pause stops movement, excludes reading time and restores t
     watch: Vue.watch, performance: { now: () => clock }, tutorialVisible: Vue.ref(false), activeScreen: Vue.ref('simulation'),
     trainingRunMetrics: Vue.ref({ startedAt: 500, endedAt: null }), performanceManager: { state: { missionStartTime: 10000 } },
     simulationRunning: Vue.ref(true), simulationNeedsLandscape: Vue.ref(false), keyStates: { KeyW: true },
+    lessonTaskPanelOpen: Vue.ref(false), courseCompletionPaused: Vue.ref(false),
     trainingStepStartedAt: Vue.ref(600), trainingHeadingHold: Vue.ref({ startedAt: 700 }), cancelExitHold() {}, syncUiCursor() {},
   };
   const scope = Vue.effectScope();

@@ -10,6 +10,7 @@ export function canViewMission(mission, viewer) {
   if (!owner) return false;
   if (viewer.role === 'instructor') return owner === viewer.id;
   if (viewer.role === 'student') {
+    if (viewer.status === 'pending' || viewer.enrollmentPending) return false;
     const assignedInstructor = viewer.instructorid || viewer.instructorId;
     return Boolean(assignedInstructor) && owner === assignedInstructor;
   }
